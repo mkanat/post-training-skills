@@ -25,6 +25,10 @@ controlled comparison. Methods can legitimately choose different contracts.
 Documentation for a moving library describes one implementation. Inspect the
 pinned code actually running.
 
+For a repeatable run audit, use the
+[evidence requests and local analysis tools](quality-audit.md). They cover pair
+shortcuts, training exposure, fixed-pair changes and generation outcomes.
+
 ## First checks for common and costly mistakes
 
 | Symptom or risk                                                  | Fast discriminator                                                                                                                   | First action                                                                                    |

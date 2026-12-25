@@ -1,0 +1,846 @@
+#!/usr/bin/env python3
+"""Optional ARO adapter. Run with a trusted project checkout and local data."""
+
+import argparse
+import ast
+import hashlib
+import json
+import re
+import sys
+import tempfile
+from collections import Counter
+from dataclasses import asdict, replace
+from pathlib import Path
+
+from audit_preferences import read, sample_lines, unique_keys
+from preference_metrics import integer, number, text
+
+
+def dump(path, records):
+    with path.open("x", encoding="utf-8") as stream:
+        for record in records:
+            print(json.dumps(record, allow_nan=False), file=stream)
+
+
+def sha(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def full_prefix(tokens, start):
+    from aro.data.chat_format import EOD_ID
+
+    ids = tokens[:start].tolist()
+    return ids[len(ids) - 1 - ids[::-1].index(EOD_ID) :]
+
+
+def packed_pairs(build, tokenizer_path, out, source_cache=None):
+    from aro.data.chat_format import EOD_ID, IM_END_ID
+    from aro.data.posttrain_data import read_pref_rows, verify_build_with_sha
+    from aro.data.scaling_corpus import load_verified_tokenizer
+
+    manifest, digest = verify_build_with_sha(
+        build, require_complete=True, verify_masks=True
+    )
+    if not manifest.pref_pairs:
+        raise ValueError("zero preference pairs in this build")
+    tok = load_verified_tokenizer(
+        tokenizer_path, expected_sha256=manifest.tokenizer_sha256
+    )
+    width = manifest.pref_slot_len
+    meta = read(build / f"pref_L{width}/meta.jsonl", "pair metadata", [])
+    if (
+        len(meta) != manifest.pref_pairs
+        or Counter(m["source"] for m in meta) != manifest.pref_source_counts
+    ):
+        raise ValueError("manifest and pair metadata disagree")
+
+    labels, evidence = {}, {}
+    if source_cache:
+        labels, evidence = source_labels(build, source_cache, tok, meta, width)
+
+    def decode():
+        for start in range(0, len(meta), 128):
+            rows = range(start, min(start + 128, len(meta)))
+            x, y, left, right = read_pref_rows(build, rows, slot_len=width)
+            for i, index in enumerate(rows):
+                m = meta[index]
+                record = dict(id=m["pair_id"], source=m["source"], panel=digest)
+                if m["source"].startswith("local_verified_"):
+                    record["family"] = m["source"].removeprefix("local_verified_")
+                prefixes = []
+                for branch, mask in (("chosen", left[i]), ("rejected", right[i])):
+                    lo, hi = m[branch + "_span"]
+                    if (
+                        not 1 <= lo < hi <= width + 1
+                        or mask.sum() != hi - lo
+                        or not mask[lo - 1 : hi - 1].all()
+                    ):
+                        raise ValueError(
+                            f"shifted {branch} mask mismatch at pair {index}"
+                        )
+                    ids = y[i][mask].tolist()
+                    if ids[-1] != IM_END_ID or EOD_ID in ids or IM_END_ID in ids[:-1]:
+                        raise ValueError(f"invalid {branch} boundary at pair {index}")
+                    record[branch] = tok.decode(ids[:-1], skip_special_tokens=False)
+                    record[branch + "_tokens"] = len(ids)
+                    prefixes.append(full_prefix(x[i], lo))
+                if prefixes[0] != prefixes[1]:
+                    raise ValueError(f"mismatched prompts at pair {index}")
+                record["prompt"] = tok.decode(prefixes[0], skip_special_tokens=False)
+                record["group_id"] = hashlib.sha256(
+                    record["prompt"].encode()
+                ).hexdigest()
+                record.update(labels.get(record["id"], {}))
+                yield record
+
+    dump(out / "pairs.jsonl", decode())
+    return dict(
+        manifest=digest,
+        tokenizer=manifest.tokenizer_sha256,
+        fixture=manifest.is_fixture,
+        slot_len=width,
+        pairs=manifest.pref_pairs,
+        sources=evidence,
+    )
+
+
+def preview(args):
+    from aro.train.posttrain_config import load_posttrain_config
+    from tools.modal_build_posttrain import build_posttrain_release
+
+    cfg = load_posttrain_config(args.config)
+    if not cfg.data_config.targeted_preferences:
+        raise ValueError("preview only supports the local targeted preference fixture")
+    with tempfile.TemporaryDirectory() as scratch:
+        _, receipt = build_posttrain_release(
+            data_cfg=cfg.data_config,
+            build_id="fixture",
+            tokenizer_path=args.tokenizer,
+            out_root=Path(scratch),
+            public_eval_cache_dir=args.public_cache,
+            is_fixture=True,
+            eval_exclusion_cases=cfg.spec.dev_eval_cases_per_domain,
+            local_count_per_domain=1,
+            seed=cfg.spec.seed,
+        )
+        result = packed_pairs(
+            Path(scratch) / "posttrain/fixtures/fixture", args.tokenizer, args.out
+        )
+        result["public_cache_scan"] = receipt["decoded_shard_public_clearance"]
+        result["config"] = cfg.data_config.canonical_sha256()
+        return result
+
+
+def updates(args):
+    inputs = []
+    attempts = read(args.log, "pref telemetry", inputs)
+    totals = {"consumed_tokens": 0, "scored_tokens": 0}
+
+    def flatten():
+        for step, row in enumerate(attempts, 1):
+            if row["stage"] != "pref" or integer(row, "step") != step:
+                raise ValueError(
+                    f"need contiguous preference telemetry from step 1, missing {step}"
+                )
+            if type(row.get("stepped")) is not bool:
+                raise ValueError(f"invalid step outcome at {step}")
+            out = {key: row[key] for key in ("step", "stepped", "skipped_reason")}
+            if row["stepped"]:
+                metrics = row["metrics"]
+                for key in ("consumed_tokens", "scored_tokens", "pair_count"):
+                    value = number(metrics, key)
+                    if int(value) != value:
+                        raise ValueError(f"noninteger count for {key}")
+                    out[key] = int(value)
+                if out["pair_count"] != number(row, "global_count"):
+                    raise ValueError("pair count disagrees with global denominator")
+                for key in ("loss", "lr", "grad_norm"):
+                    out[key] = number(row, key)
+                for key in ("chosen_nll", "rejected_nll", "margin", "win_rate"):
+                    out[key] = number(metrics, key)
+            for key in totals:
+                totals[key] += out.get(key, 0)
+                if totals[key] != integer(row, key):
+                    raise ValueError(f"cumulative {key} mismatch at step {step}")
+            yield out
+
+    dump(args.out / "updates.jsonl", flatten())
+    receipt = {"inputs": inputs, "totals": totals}
+    if args.boundary:
+        boundary = json.loads(args.boundary.read_text(), object_pairs_hook=unique_keys)
+        snapshot = boundary["snapshot"]
+        if (
+            snapshot["stage"] != "pref"
+            or integer(snapshot, "step") != len(attempts)
+            or any(integer(snapshot, k) != n for k, n in totals.items())
+        ):
+            raise ValueError("final boundary disagrees with telemetry")
+        receipt.update(
+            boundary_sha256=sha(args.boundary),
+            checkpoint=text(boundary, "infer_sha256"),
+            parent=text(snapshot, "parent_sha256"),
+            manifest=text(snapshot, "input_sha256"),
+            tokenizer=text(snapshot, "tokenizer_sha256"),
+        )
+    return receipt
+
+
+def history(args):
+    """Recover observed generation results, excluding likelihood-only cases."""
+    inputs = []
+    for i, path in enumerate(args.reports):
+        wrapper = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys
+        )
+        report = wrapper.get("report", wrapper)
+        checkpoint = text(report, "checkpoint_sha256")
+        if wrapper.get("checkpoint_sha256", checkpoint) != checkpoint:
+            raise ValueError("nested checkpoint mismatch")
+        if (
+            report["truncated_by_deadline"] is not False
+            or report["panel_kind"] != "dev"
+        ):
+            raise ValueError("requires a complete development report")
+        panel = text(report, "panel_sha256")
+        rows = report["cases"]
+        expected = {
+            name: integer(d, "eligible") for name, d in report["domains"].items()
+        }
+        if len({r["case_id"] for r in rows}) != len(rows) or Counter(
+            r["domain"] for r in rows
+        ) != Counter(expected):
+            raise ValueError("report summaries do not reconcile to cases")
+        roster, observations = [], []
+        passed, stopped = Counter(), Counter()
+        for row in rows:
+            if any(type(row[field]) is not bool for field in ("passed", "valid_stop")):
+                raise ValueError("expected Boolean verdict and stop flag")
+            passed[row["domain"]] += row["passed"]
+            stopped[row["domain"]] += row["valid_stop"]
+            if row["domain"] == "preference":
+                continue
+            case = dict(
+                id=text(row, "case_id"),
+                panel=panel,
+                group_id=text(row, "group_id"),
+                domain=text(row, "domain"),
+            )
+            roster.append(case)
+            observations.append(
+                {
+                    **case,
+                    "checkpoint": checkpoint,
+                    "protocol": args.protocol,
+                    "passed": row["passed"],
+                    "valid_stop": row["valid_stop"],
+                    "output_tokens": integer(row, "output_tokens"),
+                }
+            )
+        for name, summary in report["domains"].items():
+            if integer(summary, "passed") != passed[name] or (
+                expected[name]
+                and abs(
+                    number(summary, "valid_stop_rate") - stopped[name] / expected[name]
+                )
+                > 1e-8
+            ):
+                raise ValueError("verdict or stop count disagrees with report")
+        if not roster:
+            raise ValueError("no generation results")
+        if i == 0:
+            dump(args.out / "observed.jsonl", roster)
+        dump(args.out / f"observations_{i}.jsonl", observations)
+        inputs.append(
+            {"sha256": sha(path), "checkpoint": checkpoint, "cases": len(rows)}
+        )
+    return {"inputs": inputs, "roster_basis": "observed only"}
+
+
+def check_constraint(row, answer):
+    """One narrow visible-output check per family. Never execute candidate code."""
+    if not answer.strip():
+        return False
+    kind = row.kind
+    if kind in {"inline", "lines", "outputs", "paragraphs", "prefix", "kv"}:
+        return answer == row.chosen
+    if kind == "stars":
+        lines, gold = answer.splitlines(), row.chosen.splitlines()
+        return (
+            lines[0] == gold[0]
+            and len(lines) == len(gold)
+            and all(line.startswith("* ") and line[2:].strip() for line in lines[1:])
+        )
+    if kind in {"minimum", "maximum"}:
+        bound = int(re.search(r"(\d+) whitespace-separated", row.prompt)[1])
+        count = len(answer.split())
+        return count >= bound if kind == "minimum" else count <= bound
+    if kind not in {"rename", "extra", "missing"}:
+        raise ValueError("unknown dev family")
+    example = row.prompt.splitlines()[1].split("assert ")[1].split(" == ")[0]
+    call = ast.parse(example, mode="eval").body
+    count = len(call.args)
+    fenced = re.search(
+        r"\x60\x60\x60(?:python|py)?\s*\n(.*?)\x60\x60\x60", answer, re.S
+    )
+    try:
+        nodes = ast.parse(fenced[1] if fenced else answer).body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for node in nodes:
+        if isinstance(node, ast.FunctionDef) and node.name == call.func.id:
+            args = node.args
+            capacity = len(args.args) + len(args.posonlyargs)
+            return (
+                count >= capacity - len(args.defaults)
+                and (args.vararg is not None or count <= capacity)
+                and None not in args.kw_defaults
+            )
+    return False
+
+
+def source_labels(build, cache, tok, meta, width):
+    """Find source IDs, then compare every matched wire token and both masked spans."""
+    import pyarrow.parquet as pq
+    from aro.data.posttrain_data import pack_preference_pair, read_pref_rows
+    from aro.data.posttrain_sources import adapt_pair
+
+    receipt = json.loads(
+        (build / "build_receipt.json").read_text(), object_pairs_hook=unique_keys
+    )
+    raw = json.loads(
+        (build / "manifest.json").read_text(), object_pairs_hook=unique_keys
+    )
+    canonical = json.dumps(raw, sort_keys=True, separators=(",", ":")).encode()
+    if receipt["manifest_digest"] != hashlib.sha256(canonical).hexdigest():
+        raise ValueError("source receipt does not identify the packed build")
+    indices = {m["pair_id"]: i for i, m in enumerate(meta)}
+    if len(indices) != len(meta):
+        raise ValueError("duplicate packed pair ID")
+    matches, manifest = {}, {}
+    for name in ("ultrafeedback", "orca_dpo"):
+        expected = {m["pair_id"] for m in meta if m["source"] == name}
+        if not expected:
+            continue
+        info = json.loads(
+            (cache / (name + ".json")).read_text(), object_pairs_hook=unique_keys
+        )
+        path = cache / (name + ".parquet")
+        if (
+            info["source"] != name
+            or info["hf_revision"] != receipt["source_revisions"][name]
+            or info["hf_split"] != "train_prefs"
+            or len(info["files"]) != 1
+            or info["total_bytes"] != path.stat().st_size
+        ):
+            raise ValueError(f"unmatched source metadata for {name}")
+        seen = 0
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=256):
+            for raw in batch.to_pylist():
+                seen += 1
+                # Recover ID independently of the active score and length cutoffs.
+                pair = adapt_pair(
+                    raw,
+                    source=name,
+                    min_score_gap=-float("inf"),
+                    max_length_ratio=float("inf"),
+                )
+                if pair is None or pair.pair_id not in expected:
+                    continue
+                key = pair.pair_id
+                if key in matches:
+                    raise ValueError(f"ambiguous source match at {name} row {seen}")
+                packed = pack_preference_pair(pair, tok, slot_len=width)
+                if packed is None:
+                    raise ValueError("source pair does not fit packed slot")
+                x, y, cm, rm = read_pref_rows(build, [indices[key]], slot_len=width)
+                if (
+                    packed.ids != (int(x[0, 0]), *y[0].tolist())
+                    or list(packed.chosen_mask[1:]) != cm[0].tolist()
+                    or list(packed.rejected_mask[1:]) != rm[0].tolist()
+                ):
+                    raise ValueError(f"packed/source mismatch at {name} row {seen}")
+                item = {"source_row": seen}
+                if pair.score_gap is not None:
+                    item.update(
+                        chosen_score=raw["score_chosen"],
+                        rejected_score=raw["score_rejected"],
+                    )
+                matches[key] = item
+        missing = expected - matches.keys()
+        if missing:
+            raise ValueError(f"{len(missing)} missing {name} source labels")
+        manifest[name] = {
+            "revision": info["hf_revision"],
+            "sha256": sha(path),
+            "scanned": seen,
+            "matched": len(expected),
+        }
+    if not manifest:
+        raise ValueError("no UltraFeedback or Orca pairs in build")
+    return matches, manifest
+
+
+def load_policy(args, receipt, scorer):
+    import torch
+    from aro.train.public_eval import load_strict_fp32_master
+
+    torch.set_num_threads(args.threads)
+    model, meta = load_strict_fp32_master(
+        args.checkpoint, args.sha256, torch.device("cpu")
+    )
+    if (
+        not meta["checkpoint_sha256_verified"]
+        or meta["checkpoint_tokenizer_sha256"] != receipt["tokenizer"]
+    ):
+        raise ValueError("unverified checkpoint or tokenizer")
+    protocol = {
+        "scorer": scorer,
+        "tokenizer": receipt["tokenizer"],
+        "torch": torch.__version__,
+        "threads": args.threads,
+    }
+    receipt.update(checkpoint=meta["checkpoint_sha256"], scoring=protocol)
+    return model.eval()
+
+
+def rescore_pairs(args, receipt):
+    """Compare packed actions against independently replayed branches on the same sample."""
+    import torch
+    from aro.data.chat_format import IM_END_ID
+    from aro.data.posttrain_data import read_pref_rows
+    from aro.nn_utils import highest_precision_scope
+    from aro.train.public_eval import stable_digest
+
+    pairs = read(args.out / "pairs.jsonl", "packed pairs", [])
+    lines = sample_lines(pairs, "train", args.seed, args.sample)
+    roster = []
+    for item in lines:
+        row = pairs[item["line"] - 1]
+        case = {
+            k: row[k]
+            for k in ("id", "group_id", "source", "chosen_tokens", "rejected_tokens")
+        }
+        roster.append(dict(case, train_line=item["line"], manifest=receipt["manifest"]))
+    panel = stable_digest(roster)
+    for case in roster:
+        case["panel"] = panel
+    dump(args.out / "roster.jsonl", roster)
+    model = load_policy(args, receipt, "fp32-packed-and-standalone-v1")
+    protocol = stable_digest(receipt["scoring"])
+    receipt.update(
+        panel=panel, seed=args.seed, sample_per_source=args.sample, sampled=len(lines)
+    )
+    max_error = 0.0
+    max_gap_error = 0.0
+    rank_disagreements = 0
+    results = []
+    differences = []
+    with highest_precision_scope(enabled=True), torch.no_grad():
+        for case in roster:
+            x, y, cm, rm = read_pref_rows(
+                args.build, [case["train_line"] - 1], slot_len=receipt["slot_len"]
+            )
+            # Trim only the unused causal suffix after the final scored target.
+            stop = int(rm[0].nonzero()[-1].item()) + 1
+            packed = model.forward_action_log_probs(
+                x[:, :stop], y[:, :stop], None, chunk_size=256
+            )[0]
+            # Change the preceding answer only. Keep EOD, positions, shape and kernel fixed.
+            altered = x[:, :stop].clone()
+            altered[0, 1:][cm[0, : stop - 1]] = IM_END_ID
+            if torch.equal(altered, x[:, :stop]):
+                raise ValueError("empty perturbation in packed prefix")
+            other = model.forward_action_log_probs(
+                altered, y[:, :stop], None, chunk_size=256
+            )[0]
+            if not torch.equal(packed[rm[0, :stop]], other[rm[0, :stop]]):
+                raise ValueError(
+                    f"preceding answer affected rejected scores on train line {case['train_line']}"
+                )
+            result = dict(case, checkpoint=receipt["checkpoint"], protocol=protocol)
+            diff = {"train_line": case["train_line"]}
+            standalone = {}
+            for branch, mask in (("chosen", cm[0]), ("rejected", rm[0])):
+                start = int(mask.nonzero()[0].item())
+                prefix = full_prefix(x[0], start + 1)
+                ids = prefix + y[0][mask].tolist()
+                seq = torch.tensor([ids], dtype=torch.long)
+                logp = -model.forward_token_nll(seq[:, :-1], seq[:, 1:])[
+                    0, len(prefix) - 1 :
+                ]
+                actual = packed[mask[:stop]]
+                diff[branch + "_max_token_abs_difference"] = err = (
+                    (actual - logp).abs().max().item()
+                )
+                max_error = max(max_error, err)
+                standalone[branch + "_sum"] = logp.double().sum().item()
+                result[branch + "_sum"] = actual.double().sum().item()
+            for name, scores in (("packed", result), ("standalone", standalone)):
+                diff[name + "_gap"] = (
+                    scores["chosen_sum"] / case["chosen_tokens"]
+                    - scores["rejected_sum"] / case["rejected_tokens"]
+                )
+            max_gap_error = max(
+                max_gap_error, abs(diff["packed_gap"] - diff["standalone_gap"])
+            )
+            rank_disagreements += (diff["packed_gap"] > 0) != (
+                diff["standalone_gap"] > 0
+            )
+            differences.append(diff)
+            results.append(result)
+    receipt.update(
+        max_token_abs_difference=max_error,
+        max_mean_gap_abs_difference=max_gap_error,
+        rank_disagreements=rank_disagreements,
+        unchanged_after_prefix_edit=len(differences),
+    )
+    dump(args.out / "isolation.jsonl", differences)
+    dump(args.out / "scores.jsonl", results)
+
+
+def score(model, case):
+    import torch
+    from aro.data.chat_format import IM_END_ID
+
+    result = {}
+    for name, ids in (("chosen", case.chosen_ids), ("rejected", case.rejected_ids)):
+        prefix = len(case.prompt_ids)
+        if (
+            ids[:prefix] != case.prompt_ids
+            or ids[-1] != IM_END_ID
+            or len(ids) <= prefix + 1
+        ):
+            raise ValueError("expected a shared prefix and nonempty stopped completion")
+        x = torch.tensor([ids[:-1]], dtype=torch.long)
+        y = torch.tensor([ids[1:]], dtype=torch.long)
+        logp = -model.forward_token_nll(x, y)[0, prefix - 1 :].double()
+        result[name + "_sum"] = logp.sum().item()
+        if name == "chosen":
+            dense = model(x)[0, prefix - 1 :].double()
+            observed = dense.gather(-1, y[0, prefix - 1 :].unsqueeze(-1)).flatten()
+            torch.testing.assert_close(observed, logp, rtol=2e-5, atol=1e-5)
+            # Evaluate both next tokens from one identical context and one normalization.
+            different = next(
+                i
+                for i, (a, b) in enumerate(zip(ids, case.rejected_ids, strict=False))
+                if a != b
+            )
+            for branch, target in (("chosen", ids), ("rejected", case.rejected_ids)):
+                result[branch + "_next_logp"] = dense[
+                    different - prefix, target[different]
+                ].item()
+            result["stop_at_end"] = logp[-1].exp().item()
+            result["stop_before_end"] = dense[:-1, IM_END_ID].exp().mean().item()
+            result["entropy"] = (-dense.exp() * dense).sum(-1).mean().item()
+    return result
+
+
+def generate(model, tok, cases, cap):
+    from aro.data.chat_format import IM_END_ID, parse_assistant_turn_ids
+    from aro.data.scaling_corpus import token_id_byte_table
+    from aro.inference import StaticInferenceSession
+
+    if max(len(c.prompt_ids) for c in cases) + cap > model.cfg.max_seq_len:
+        raise ValueError("generation exceeds model context")
+    table = token_id_byte_table(tok)
+    session = StaticInferenceSession(model)
+    ordered = sorted(cases, key=lambda c: len(c.prompt_ids))
+    for start in range(0, len(ordered), 8):
+        batch = ordered[start : start + 8]
+        result = session.sample_actions(
+            [c.prompt_ids for c in batch],
+            max_new_tokens=cap,
+            temperature=0.0,
+            top_k=0,
+            im_end_token_id=IM_END_ID,
+        )
+        for case, ids in zip(batch, result.action_ids, strict=True):
+            parsed = parse_assistant_turn_ids(ids, table)
+            yield (
+                case.case_id,
+                dict(
+                    generated=parsed.content,
+                    output_tokens=len(ids),
+                    stop_reason=parsed.stop_reason,
+                    valid_stop=parsed.stop_reason == "im_end",
+                    tool_calls=len(parsed.tool_calls),
+                ),
+            )
+
+
+def sft_overlap(build, tokenizer_hash, tok, cases):
+    """Check exact, complete dev user turns in the prior packed corpus."""
+    import numpy as np
+    from aro.data.chat_format import IM_END_ID, IM_START_ID, encode_literal
+    from aro.data.posttrain_data import verify_build_with_sha
+
+    manifest, digest = verify_build_with_sha(build)
+    if tokenizer_hash != manifest.tokenizer_sha256:
+        raise ValueError("prior SFT tokenizer mismatch")
+    prefix = np.asarray([IM_START_ID, *encode_literal(tok, "user\n")], dtype="<u2")
+    wanted = {}
+    for line, case in enumerate(cases, 1):
+        end = case.prompt_ids.index(IM_END_ID)
+        user = np.asarray(case.prompt_ids[1 : end + 1], dtype="<u2")
+        if not np.array_equal(user[: len(prefix)], prefix):
+            raise ValueError("expected a single user turn in dev case")
+        wanted[user.tobytes()] = line
+    if len(wanted) != len(cases):
+        raise ValueError("nonunique dev user turns")
+    matches = Counter()
+    total = 0
+    for width, info in manifest.buckets.items():
+        ids = np.memmap(
+            build / f"sft_L{width}/ids.bin",
+            mode="r",
+            dtype="<u2",
+            shape=(info.num_windows, width + 1),
+        )
+        for start in range(0, len(ids), 1024):
+            chunk = ids[start : start + 1024].reshape(-1)
+            heads = np.flatnonzero(chunk == IM_START_ID)
+            heads = heads[heads <= len(chunk) - len(prefix)]
+            for k, tid in enumerate(prefix[1:], 1):
+                heads = heads[chunk[heads + k] == tid]
+            ends = np.flatnonzero(chunk == IM_END_ID)
+            offsets = np.searchsorted(ends, heads)
+            if (offsets >= len(ends)).any() or (
+                heads // (width + 1) != ends[offsets] // (width + 1)
+            ).any():
+                raise ValueError("unterminated SFT user turn")
+            total += len(heads)
+            for lo, hi in zip(heads, ends[offsets], strict=True):
+                key = chunk[lo : hi + 1].tobytes()
+                if key in wanted:
+                    matches[wanted[key]] += 1
+    return {
+        "manifest": digest,
+        "user_turns": total,
+        "matches_by_roster_line": dict(matches),
+    }
+
+
+def line_truncations(tok, cases, contrasts):
+    """Separate diagnostic for ending a two-line copy after the first line."""
+    from aro.data.chat_format import IM_END_ID, encode_literal
+    from aro.train.public_eval import stable_digest
+
+    selected, rows = [], []
+    for case, row in zip(cases, contrasts, strict=True):
+        if row.kind != "lines":
+            continue
+        first, second = row.chosen.split("\n")
+        if not first or not second:
+            raise ValueError("expected two nonempty lines")
+        variant = replace(row, rejected=first)
+        selected.append(
+            replace(
+                case,
+                case_id=case.case_id + "_truncated",
+                rejected_ids=(*case.prompt_ids, *encode_literal(tok, first), IM_END_ID),
+                private_digest=stable_digest(asdict(variant)),
+            )
+        )
+        rows.append(variant)
+    if not rows:
+        raise ValueError("no two-line cases in requested dev panel")
+    return selected, rows
+
+
+def dev(args):
+    import torch
+    from aro.data.posttrain_preferences import preference_panel
+    from aro.data.scaling_corpus import load_verified_tokenizer
+    from aro.nn_utils import highest_precision_scope
+    from aro.train.posttrain_worker import targeted_preference_cases
+    from aro.train.public_eval import stable_digest
+
+    if (
+        bool(args.checkpoint) != bool(args.sha256)
+        or args.generate
+        and not args.checkpoint
+    ):
+        raise ValueError("provide both --checkpoint and --sha256 to score or generate")
+    if args.cases <= 0 or args.generate < 0 or args.threads <= 0:
+        raise ValueError("invalid case count, generation budget or thread count")
+    torch.set_num_threads(args.threads)
+    tok = load_verified_tokenizer(args.tokenizer)
+    cases = targeted_preference_cases(tok, "dev", args.seed, args.cases)
+    contrasts = preference_panel(args.seed, "dev", args.cases)
+    if args.line_truncations:
+        cases, contrasts = line_truncations(tok, cases, contrasts)
+    panel = stable_digest([asdict(c) for c in cases])
+    roster, wire = [], []
+    for c, row in zip(cases, contrasts, strict=True):
+        if not check_constraint(row, row.chosen) or check_constraint(row, row.rejected):
+            raise ValueError(f"failed constraint controls for {row.kind}")
+        record = dict(
+            id=c.case_id,
+            panel=panel,
+            group_id=c.group_id,
+            domain=row.kind,
+            family=row.kind,
+            source="dev",
+            prompt=row.prompt,
+            chosen=row.chosen,
+            rejected=row.rejected,
+            chosen_tokens=len(c.chosen_ids) - len(c.prompt_ids),
+            rejected_tokens=len(c.rejected_ids) - len(c.prompt_ids),
+        )
+        roster.append(record)
+        prompt = tok.decode(list(c.prompt_ids), skip_special_tokens=False)
+        wire.append(
+            dict(
+                record,
+                prompt=prompt,
+                group_id=hashlib.sha256(prompt.encode()).hexdigest(),
+            )
+        )
+    dump(args.out / "roster.jsonl", roster)
+    dump(args.out / "wire.jsonl", wire)
+    receipt = {
+        "tokenizer": sha(args.tokenizer),
+        "panel": panel,
+        "seed": args.seed,
+        "requested_cases": args.cases,
+        "line_truncations": args.line_truncations,
+        "cases": len(roster),
+    }
+    if args.sft_build:
+        receipt["sft_overlap"] = sft_overlap(
+            args.sft_build, receipt["tokenizer"], tok, cases
+        )
+    if args.checkpoint is None:
+        return receipt
+    model = load_policy(args, receipt, "fp32-im_end-v1")
+    score_protocol = receipt["scoring"]
+    with highest_precision_scope(enabled=True), torch.no_grad():
+        scores = []
+        for c, row in zip(cases, roster, strict=True):
+            item = {
+                k: row[k] for k in ("id", "panel", "chosen_tokens", "rejected_tokens")
+            }
+            item.update(
+                checkpoint=receipt["checkpoint"], protocol=stable_digest(score_protocol)
+            )
+            scores.append({**item, **score(model, c)})
+        dump(args.out / "scores.jsonl", scores)
+        if args.generate:
+            protocol = {
+                **score_protocol,
+                "decoder": "greedy-sorted-8",
+                "cap": args.generate,
+                "check": "visible-constraint-v1",
+            }
+            raw = dict(generate(model, tok, cases, args.generate))
+            results = []
+            for row, obs in zip(contrasts, scores, strict=True):
+                g = raw[obs["id"]]
+                passed = not g["tool_calls"] and check_constraint(row, g["generated"])
+                results.append(
+                    dict(obs, **g, passed=passed, protocol=stable_digest(protocol))
+                )
+            receipt["generation"] = protocol
+            dump(args.out / "both.jsonl", results)
+    return receipt
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    modes = p.add_subparsers(dest="mode", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--out", type=Path, required=True, help="New private directory")
+    tokens = argparse.ArgumentParser(add_help=False, parents=[common])
+    tokens.add_argument("--tokenizer", type=Path, required=True)
+    mode = modes.add_parser("pairs", parents=[tokens])
+    mode.add_argument("--build", type=Path, required=True)
+    mode.add_argument("--source-cache", type=Path)
+    mode.add_argument("--sample", type=int, help="Rescore up to N pairs per source")
+    mode.add_argument("--seed", type=int, default=1729)
+    mode.add_argument("--checkpoint", type=Path)
+    mode.add_argument("--sha256")
+    mode.add_argument("--threads", type=int, default=8)
+    mode = modes.add_parser("preview", parents=[tokens])
+    mode.add_argument("--config", type=Path, required=True)
+    mode.add_argument("--public-cache", type=Path, required=True)
+    mode = modes.add_parser("dev", parents=[tokens])
+    mode.add_argument("--checkpoint", type=Path)
+    mode.add_argument("--sha256")
+    mode.add_argument("--cases", type=int, default=128)
+    mode.add_argument(
+        "--line-truncations",
+        action="store_true",
+        help="Separate first-line rejection probe for two-line copy cases",
+    )
+    mode.add_argument("--seed", type=int, default=42)
+    mode.add_argument("--sft-build", type=Path)
+    mode.add_argument("--threads", type=int, default=8)
+    mode.add_argument("--generate", type=int, default=0, metavar="MAX_NEW_TOKENS")
+    mode = modes.add_parser("updates", parents=[common])
+    mode.add_argument("log", type=Path)
+    mode.add_argument("--boundary", type=Path)
+    mode = modes.add_parser("history", parents=[common])
+    mode.add_argument("reports", nargs="+", type=Path)
+    mode.add_argument("--protocol", required=True)
+    args = p.parse_args()
+    directory = Path(__file__).parent
+    scripts = {
+        name: sha(directory / name)
+        for name in (
+            "audit_preferences.py",
+            "preference_metrics.py",
+            Path(__file__).name,
+        )
+    }
+    args.out.mkdir(mode=0o700, parents=True)
+    if args.mode == "pairs":
+        if args.sample is not None or args.sha256 is not None or args.checkpoint:
+            if not (
+                args.sample
+                and args.sample > 0
+                and args.checkpoint
+                and args.sha256
+                and args.threads > 0
+            ):
+                raise ValueError(
+                    "rescore requires --checkpoint, --sha256, positive --sample and --threads"
+                )
+        receipt = packed_pairs(args.build, args.tokenizer, args.out, args.source_cache)
+        if args.checkpoint:
+            rescore_pairs(args, receipt)
+    else:
+        receipt = {
+            "preview": preview,
+            "updates": updates,
+            "history": history,
+            "dev": dev,
+        }[args.mode](args)
+    receipt.update(
+        mode=args.mode,
+        exporter=scripts[Path(__file__).name],
+        scripts=scripts,
+        outputs={f.name: sha(f) for f in args.out.glob("*.jsonl")},
+    )
+    path = args.out / "receipt.json"
+    path.write_text(
+        json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    )
+    print(path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        ValueError,
+        KeyError,
+        ImportError,
+        OSError,
+        OverflowError,
+        EOFError,
+    ) as error:
+        sys.exit(f"export failed: {error}")

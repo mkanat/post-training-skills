@@ -1,6 +1,6 @@
 interface:
   display_name: "Preference Training Review"
-  short_description: "Audit and repair LLM preference training and evals"
+  short_description: "Audit preference data, training and generated quality"
   default_prompt:
-    "Use $preference-review to review and repair the preference stage, including
-    its evaluations and tests."
+    "Use $preference-review to audit preference training and generated quality,
+    ask for missing evidence and verify the evaluations and tests."

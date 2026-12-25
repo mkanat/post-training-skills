@@ -28,6 +28,10 @@ Check which answers the model learns to prefer and why. Covers DPO, SimPO,
 reward models and online preference learning. Can shuffling the dataset silently
 pair an answer with the wrong reference score?
 
+[Audit preference quality](skills/preference-review/references/quality-audit.md)
+with the local Python tools. Check labels and training logs, then compare how
+checkpoints rank pairs and what they generate on the same prompts.
+
 [Read the preference training failure guide](skills/preference-review/references/preference-failure-report.md)
 
 ### [`rlvr-review`](skills/rlvr-review/SKILL.md) · Reinforcement learning with verifiable rewards

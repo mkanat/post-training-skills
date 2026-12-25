@@ -3,8 +3,9 @@ name: preference-review
 description:
   Review, diagnose, and repair LLM post-training preference steps such as SimPO,
   DPO, reward modeling, and online preference learning. Use for audits,
-  regressions, or fixes involving preference data, training, evaluation,
-  promotion, or the tests that establish correctness.
+  regressions, or fixes involving pair and label quality, training dynamics,
+  checkpoint comparisons, transfer from ranking to generation, promotion or the
+  tests that establish correctness.
 ---
 
 # Preference review and repair
@@ -20,6 +21,32 @@ diagnostic guide. Start with its first-checks table and use the numbered
 sections below as needed. See Section 13 for a worked example of diagnosing
 incorrect DPO scores after a cache reload. Check the live checkout and effective
 run configuration before relying on defaults.
+
+## Get the evidence for the decision
+
+For a run diagnosis, data quality audit or full review, use the
+[quality audit](references/quality-audit.md) and its
+[local tools](scripts/audit_preferences.py). A narrow code question may only
+need a fixture. Do not require training artifacts for an unrelated check.
+
+1. Inventory the authorized local evidence first. Read manifests and verify
+   identities and contents. Distinguish training pairs from SFT demonstrations,
+   scores from generations, and summaries from individual results.
+2. **Stop at a missing dependency and ask the user.** Name the exact run,
+   artifact or fields, what they decide, what you already have and a smaller
+   safe substitute. Request a path or an in-place export. Wait before doing the
+   dependent work. Continue independent checks. Never assume missing evidence is
+   unavailable or silently substitute a different parent, run or split.
+3. Keep a private record of supplied paths, digests, completed checks, pending
+   requests and limitations. On resumption verify new evidence and rerun
+   affected analyses. If evidence was never recorded or cannot be shared, bound
+   the claim and specify the minimum instrumentation for the next run.
+
+For a full review, test simple label shortcuts, diversity and leakage, compare
+the parent and available checkpoints on the same pairs, and check whether
+ranking gains transfer to independent generation. Report what improved on each
+branch, failed stops, lost capabilities and uncertainty. Record which checks
+remain untested. Keep raw examples local and out of version control.
 
 ## Establish what ran
 
