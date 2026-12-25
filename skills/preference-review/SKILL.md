@@ -94,7 +94,10 @@ enough in both directions to establish cause and impact.
    unequal-length fixture in Section 4.2. Test absolute γ vs γ/β, raw win vs
    shifted margin and the optional chosen anchor. For DPO compare both reference
    branches, sums vs means, unchanged reference after an update and live vs
-   shuffled cached rows. See Sections 4–6.
+   shuffled cached rows. When the trainer selects response positions before
+   projecting to vocabulary scores, compare with dense scores, loss and
+   gradients on uneven and padded batches. Check that calibration exercises the
+   training path. See Sections 4–6.
 3. **For feedback and online methods**, verify reward and judge behavior on
    known outcomes, action alignment, policy version, sampler replay, group
    membership, clipping, KL, termination and zero-signal behavior. Keep

@@ -96,8 +96,12 @@ separate from generalization. Compare the model's action scores in a packed row
 `isolation.jsonl`, score differences and ranking disagreements. Different shapes
 can change FP32 rounding. Separately, changing the earlier answer while keeping
 the same tensor shape, positions and EOD boundaries must leave every scored
-rejected token unchanged. This CPU check does not establish GPU kernel or
-gradient equivalence.
+rejected token unchanged. When the project exposes the SimPO readout, the
+exporter also calls it on the full padded training slot. Check
+`simpo_selected_readout` in the receipt for sample size, worst token and
+mean-gap differences, and changed rankings (including ties). Zero checked means
+that comparison was unavailable. Investigate any changed ranking. This CPU check
+does not establish GPU kernel or gradient equivalence.
 
 ## Compare dev ranking and free generation
 

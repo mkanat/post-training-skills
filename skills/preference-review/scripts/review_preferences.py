@@ -183,6 +183,8 @@ def compare_coverage(stages, out):
     coverage = []
     absent = []
     for cp in checkpoints:
+        role = cp["role"].replace("_", " ").capitalize()
+        matched = examined = 0
         slices = cp["slices"]
         common = train.keys() & slices.keys()
         dimension = next(
@@ -226,12 +228,28 @@ def compare_coverage(stages, out):
                         training_pairs=total,
                     )
                 )
+                if label != "all" or dimension is None:
+                    examined += 1
+                    matched += count > 0
                 if count == 0 and (label != "all" or dimension is None):
-                    role = cp["role"].replace("_", " ").capitalize()
                     location = "" if label == "all" else " in " + readable_slice(label)
                     comparison["checks"].append(
                         f"{role}{location} failed in {failures} {'case' if failures == 1 else 'cases'} involving {error}. The same text pattern appears in 0/{total} supplied training rejections. Verify coverage and build independent training examples if missing."
                     )
+        if examined:
+            unit = dimension.rstrip("/") if dimension else "overall"
+            comparison.setdefault("coverage_summary", {})[cp["role"]] = dict(
+                by=unit, examined=examined, matched=matched, missing=examined - matched
+            )
+            scope = (
+                f"within shared {unit} labels"
+                if dimension
+                else "across all tasks, without shared task labels"
+            )
+            comparison["checks"].append(
+                f"{role} had a matching rejection in training for {matched}/{examined} observed failure patterns {scope}. "
+                "A text match can still miss the underlying error. Check meaning and frequency separately."
+            )
     if coverage:
         comparison["coverage"] = coverage
     if absent:
@@ -266,7 +284,7 @@ def generation_checks(cp, role):
         flag = "unrepresented_" + pattern
         if flags.get(flag):
             lines.append(
-                f"{role} had {flags[flag]} {'failure' if flags[flag] == 1 else 'failures'} involving {description} with valid stops that differ from the offered rejection. Check whether training covers these errors."
+                f"{role} had {flags[flag]} {'failure' if flags[flag] == 1 else 'failures'} involving {description} with valid stops that differ from the offered rejection."
             )
     if flags.get("failed_outside_pair"):
         lines.append(

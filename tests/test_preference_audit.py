@@ -261,6 +261,30 @@ class AuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent"):
             grade.python_calls(prompt.replace("fn([3], 1)", "fn([3], 3)"))
 
+    def test_simpo_readout_counts_ties_and_ranking_reversals(self):
+        spec = importlib.util.spec_from_file_location(
+            "export_aro_preferences", SCRIPT.with_name("export_aro_preferences.py")
+        )
+        exporter = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(SCRIPT.parent))
+        try:
+            spec.loader.exec_module(exporter)
+        finally:
+            sys.path.pop(0)
+        rows = [
+            dict(simpo_gap=a, packed_gap=b, simpo_max_token_abs_difference=err)
+            for a, b, err in [(0, -1, 1.0), (1, -1, 2.5), (0, 0, 0), (1, 0.5, 0.5)]
+        ]
+        self.assertEqual(
+            exporter.summarize_readout(rows),
+            dict(
+                checked=4,
+                max_token_abs_difference=2.5,
+                max_mean_gap_abs_difference=2,
+                rank_disagreements=2,
+            ),
+        )
+
     def test_scoring_needs_a_pinned_checkpoint_before_importing_the_project(self):
         for mode, args in [
             ("pairs", ["--build", "data"]),

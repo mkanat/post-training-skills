@@ -388,12 +388,17 @@ def load_policy(args, receipt, scorer):
     return model.eval()
 
 
+def rank_sign(gap):
+    return (gap > 0) - (gap < 0)
+
+
 def rescore_pairs(args, receipt, build):
     """Compare packed actions against independently replayed branches on the same sample."""
     import torch
     from aro.data.chat_format import IM_END_ID
     from aro.data.posttrain_data import read_pref_rows
     from aro.nn_utils import highest_precision_scope
+    from aro.train import posttrain_runner
     from aro.train.public_eval import stable_digest
 
     pairs = read(args.out / "pairs.jsonl", "packed pairs", [])
@@ -418,6 +423,7 @@ def rescore_pairs(args, receipt, build):
     max_error = 0.0
     max_gap_error = 0.0
     rank_disagreements = 0
+    readout = getattr(posttrain_runner, "preference_log_probs", None)
     results = []
     differences = []
     with highest_precision_scope(enabled=True), torch.no_grad():
@@ -445,6 +451,21 @@ def rescore_pairs(args, receipt, build):
             result = dict(case, checkpoint=receipt["checkpoint"], protocol=protocol)
             diff = {"train_line": case["train_line"]}
             standalone = {}
+            if readout is not None:
+                # Exercise the actual fixed-width SimPO path, including the padded suffix.
+                selected = readout(model, x, y, cm, rm, mode="simpo", chunk_size=256)
+                mask = cm | rm
+                if selected.shape != x.shape or torch.count_nonzero(selected[~mask]):
+                    raise ValueError(
+                        f"bad SimPO readout layout at train line {case['train_line']}"
+                    )
+                diff["simpo_max_token_abs_difference"] = (
+                    (selected[mask] - packed[mask[0, :stop]]).abs().max().item()
+                )
+                diff["simpo_gap"] = (
+                    selected[cm].double().mean().item()
+                    - selected[rm].double().mean().item()
+                )
             for branch, mask in (("chosen", cm[0]), ("rejected", rm[0])):
                 start = int(mask.nonzero()[0].item())
                 prefix = full_prefix(x[0], start + 1)
@@ -468,11 +489,14 @@ def rescore_pairs(args, receipt, build):
             max_gap_error = max(
                 max_gap_error, abs(diff["packed_gap"] - diff["standalone_gap"])
             )
-            rank_disagreements += (diff["packed_gap"] > 0) != (
-                diff["standalone_gap"] > 0
+            rank_disagreements += rank_sign(diff["packed_gap"]) != rank_sign(
+                diff["standalone_gap"]
             )
             differences.append(diff)
             results.append(result)
+    receipt["simpo_selected_readout"] = (
+        summarize_readout(differences) if readout is not None else {"checked": 0}
+    )
     receipt.update(
         max_token_abs_difference=max_error,
         max_mean_gap_abs_difference=max_gap_error,
@@ -481,6 +505,22 @@ def rescore_pairs(args, receipt, build):
     )
     dump(args.out / "isolation.jsonl", differences)
     dump(args.out / "scores.jsonl", results)
+
+
+def summarize_readout(differences):
+    """Compare the production SimPO readout to each dense packed score, counting ties separately."""
+    return {
+        "checked": len(differences),
+        "max_token_abs_difference": max(
+            d["simpo_max_token_abs_difference"] for d in differences
+        ),
+        "max_mean_gap_abs_difference": max(
+            abs(d["simpo_gap"] - d["packed_gap"]) for d in differences
+        ),
+        "rank_disagreements": sum(
+            rank_sign(d["simpo_gap"]) != rank_sign(d["packed_gap"]) for d in differences
+        ),
+    }
 
 
 def score(model, case):

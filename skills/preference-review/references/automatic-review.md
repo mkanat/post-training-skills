@@ -103,13 +103,16 @@ When the training and comparison stages both run, `review.json` gives
 prefixes or list markers, joined or omitted lines, additions to the first line
 and extra blank lines, including truncated answers with gaps. It counts rejected
 alternatives with the same relationship to the chosen text, overall and within
-matching families or domains. Verify that the labels denote the same task and
-that the supplied training rows were actually used. Inspect other failures,
-including omissions and factual errors, directly. A matching string pattern
-cannot establish adequate task coverage. When some task labels correspond,
-`stages.compare.missing_training_slices` identifies failing groups with no
-matching training label. Verify any label mapping. Novel tasks may be held out
-by design.
+matching families or domains. For each checkpoint, `coverage_summary` counts
+each observed pattern once per shared task label, even if many answers failed
+that way. Without shared labels, it can only compare overall patterns. Read
+these totals alongside the missing slices and actual case counts. Verify that
+the labels denote the same task and that the supplied training rows were
+actually used. Inspect other failures, including omissions and factual errors,
+directly. A matching string pattern cannot establish adequate task coverage.
+When some task labels correspond, `stages.compare.missing_training_slices`
+identifies failing groups with no matching training label. Verify any label
+mapping. Novel tasks may be held out by design.
 
 For a repair, verify the problem, add the missing controls or training contrasts
 in the project's own pipeline, and run a new private review. Compare the

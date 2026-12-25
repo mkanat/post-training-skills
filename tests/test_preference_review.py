@@ -667,6 +667,10 @@ class AutomaticReviewTest(unittest.TestCase):
         cp = self.run_skill()["compare"]
         self.assertIn("0/1 supplied training rejections", " ".join(cp["checks"]))
         self.assertEqual(
+            cp["coverage_summary"]["parent"],
+            dict(by="family", examined=1, matched=0, missing=1),
+        )
+        self.assertEqual(
             [(e["slice"], e["training_rejections"]) for e in cp["coverage"]],
             [("all", 1), ("family/copy", 0)],
         )
@@ -677,6 +681,21 @@ class AutomaticReviewTest(unittest.TestCase):
         cp = self.run_skill()["compare"]
         self.assertNotIn("supplied training rejections", " ".join(cp["checks"]))
         self.assertEqual(cp["coverage"][-1]["training_rejections"], 1)
+        self.assertEqual(
+            cp["coverage_summary"]["parent"],
+            dict(by="family", examined=1, matched=1, missing=0),
+        )
+        self.assertIn(
+            "1/1 observed failure patterns within shared family labels",
+            " ".join(cp["checks"]),
+        )
+        self.write("train.jsonl", train[1])
+        cp = self.run_skill()["compare"]
+        self.assertEqual(
+            cp["coverage_summary"]["parent"],
+            dict(by="overall", examined=1, matched=1, missing=0),
+        )
+        self.assertIn("without shared task labels", " ".join(cp["checks"]))
 
     def test_no_matching_training_slice_surfaces_without_guessing_role_alignment(self):
         self.write("train.jsonl", pair() | dict(family="known"))
