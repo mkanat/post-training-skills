@@ -65,6 +65,10 @@ supplies a universal data size or training duration.
 
 ## 02 Data integrity and splits
 
+For a corpus audit, use the [repeatable workflow](corpus-audit.md) to apply
+Sections 02 and 03 to a specific build, collect independent checks and estimate
+defects from reviewed demonstrations.
+
 | ID  | Failure and how it misleads                                                                                                                                                                                             | Check and repair                                                                                                                                                                                                                                                                             |
 | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D1  | Unpinned dataset revisions, source terms, teacher model, prompts or filters. Incomplete downloads, stale caches or accidental fixture fallbacks silently change the corpus.                                             | Manifest input revisions, rights, hashes, shard lists, schema, transformation code, seeds and output counts. Verify artifacts on read. Reject unexpected empty, partial, fixture or mixed builds.                                                                                            |

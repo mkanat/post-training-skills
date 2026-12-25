@@ -20,6 +20,10 @@ Check what the model actually learns from each demonstration. For example, does
 the training code accidentally ignore the end of every answer because padding
 and end-of-turn tokens share an ID?
 
+[Audit a training corpus](skills/sft-review/references/corpus-audit.md) with the
+bundled local Python tool. Check demonstrations against independent references
+and draw a reproducible sample for semantic review.
+
 [Read the SFT failure guide](skills/sft-review/references/sft-failure-report.md)
 
 ### [`preference-review`](skills/preference-review/SKILL.md) · Preference training
@@ -103,8 +107,8 @@ Use `$sft-review`, `$preference-review` or `$rlvr-review` in your request.
 ### Manual installation
 
 Copy each skill directory you want from [`skills/`](skills/) into your agent's
-skills directory. Include the entire folder so the agent can read the failure
-guide. For example, copy `skills/sft-review` to `~/.agents/skills/sft-review`
+skills directory. Include the entire folder so the agent can use the guides and
+scripts. For example, copy `skills/sft-review` to `~/.agents/skills/sft-review`
 for personal use or to `.agents/skills/sft-review` inside one project.
 
 ## License

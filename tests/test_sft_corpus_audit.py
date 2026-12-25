@@ -1,0 +1,715 @@
+"""End-to-end tests of the standalone SFT audit, with no training stack installed."""
+
+import gzip
+import hashlib
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CLI = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts/audit_corpus.py"
+
+
+def encode(row):
+    return json.dumps(row, ensure_ascii=False).encode() + b"\n"
+
+
+def read(path):
+    return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+
+def decision(item, verdict, category="wrong_answer"):
+    return {
+        **item,
+        "verdict": verdict,
+        "category": None if verdict == "pass" else category,
+        "evidence": "fixture comparison",
+    }
+
+
+class AuditTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)  # pyright: ignore[reportUninitializedInstanceVariable]
+        self.out = self.root / "run"  # pyright: ignore[reportUninitializedInstanceVariable]
+
+    def cli(self, *args, code=0, script=CLI):
+        result = subprocess.run(
+            [sys.executable, "-B", "-S", script, *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def write(self, path, rows):
+        data = b"".join(encode(row) for row in rows)
+        (self.root / path).write_bytes(gzip.compress(data) if path.endswith(".gz") else data)
+
+    def review(self, *args, code=0):
+        return self.cli(*args, code=code, script=CLI.with_name("review_cases.py"))
+
+    def scan(self, *args, code=0, out="run"):
+        self.cli("scan", "train", *args, "--out", out, code=code)
+        return json.loads((self.root / out / "report.json").read_bytes())
+
+    def findings(self):
+        return {r["ref"]: r["issues"] for r in read(self.out / "findings.jsonl")}
+
+    def summarize(self, rows, code=0):
+        self.write("reviews", rows)
+        result = self.cli("summarize", "run/report.json", "reviews", "--rubric", "v1", code=code)
+        return json.loads(result.stdout) if code != 2 else {}
+
+    def test_overlap_context_and_exposure(self):
+        row = {
+            "source": "a",
+            "id": "private-id",
+            "prompt": "private prompt",
+            "completion": "private text",
+            "scored_tokens": 4,
+            "stepped_tokens": 8,
+        }
+        self.write("train", [row, row, {**row, "id": 2, "completion": "alternative"}])
+        self.write(
+            "part.gz",
+            [
+                {
+                    "system": "different",
+                    "prompt": "private prompt",
+                    "response": "different",
+                    "group_id": "doc",
+                },
+                {"instruction": "Explain", "input": "one", "output": "unique", "stepped_tokens": 0},
+                {"instruction": "Explain", "input": "two", "output": "also unique"},
+            ],
+        )
+        self.write(
+            "dev",
+            [
+                {"prompt": " PRIVATE   PROMPT ", "group_id": "doc"},
+                {"prompt": "Explain", "input": "one"},
+            ],
+        )
+        r = self.scan("part.gz", "--heldout", "dev")
+        issues = self.findings()
+        self.assertEqual(r["train"]["rows"], 6)
+        self.assertEqual(r["heldout"]["rows"], 2)
+        self.assertEqual(r["train"]["scored_tokens"], {"known_rows": 3, "known_sum": 12})
+        self.assertEqual(r["train"]["stepped_tokens"], {"known_rows": 4, "known_sum": 24})
+        self.assertEqual(r["train_identity"]["example"]["unique"], 5)
+        self.assertEqual(
+            r["train_issue_exposure"]["duplicate_example"]["stepped_tokens"],
+            {"known_rows": 2, "known_sum": 16},
+        )
+        self.assertEqual(issues["1:1"]["duplicate_id"], "1:2")
+        for ref in ("1:1", "1:2", "1:3"):
+            self.assertIn("multiple_targets", issues[ref])
+            self.assertEqual(issues[ref]["heldout_folded"], "3:1")
+            self.assertNotIn("heldout_prompt", issues[ref])
+        self.assertEqual(issues["2:1"], {"heldout_user": "3:1", "heldout_group_id": "3:1"})
+        self.assertNotIn("multiple_targets", issues["2:2"])
+        self.assertEqual(issues["2:2"]["heldout_prompt"], "3:2")
+        self.assertNotIn("heldout_prompt", issues["2:3"])
+        for path in self.out.iterdir():
+            self.assertNotIn(b"private", path.read_bytes())
+
+    def test_many_to_many_overlap_counts_both_sides(self):
+        row = {"prompt": "p", "answer": "a", "group_id": 9}
+        self.write("train", [row] * 3 + [{"prompt": "other", "answer": "b"}])
+        self.write("dev", [{"prompt": "p", "group_id": 9}] * 2 + [{"prompt": "new"}])
+        self.write("test", [{"prompt": "similar", "group_id": 9}])
+        r = self.scan("--heldout", "dev", "test", "--per-stratum", "0")
+        self.assertEqual(r["flagged_lines"], {"train": 3, "heldout": 3})
+        self.assertEqual(r["heldout_identity"]["group_id"], {"known_rows": 3, "unique": 1})
+        self.assertEqual(r["train"]["issues"]["heldout_group_id"], 3)
+        self.assertEqual(r["heldout"]["issues"]["train_group_id"], 3)
+        self.assertEqual(r["heldout"]["issues"]["train_prompt"], 2)
+        self.assertEqual([item["cross_split_lines"] for item in r["inputs"]], [3, 2, 1])
+        self.assertEqual(r["inputs"][1]["issues"]["train_prompt"], 2)
+        self.assertNotIn("train_prompt", r["inputs"][2]["issues"])
+        issues = self.findings()
+        self.assertEqual(issues["3:1"], {"train_group_id": "1:1"})
+        self.assertEqual(issues["2:1"]["train_prompt"], "1:1")
+        self.assertEqual(issues["2:2"]["train_prompt"], "1:1")
+        self.assertTrue(all(x["ref"].startswith("1:") for x in read(self.out / "targeted.jsonl")))
+
+    def test_shared_early_turn_and_separate_reasoning(self):
+        user = {"role": "user", "content": "Compute"}
+        reply = {"role": "assistant", "reasoning": "2 + 2 = 5", "content": "4"}
+        early = [user, reply]
+        self.write("train", [{"messages": [*early, user, dict(reply, reasoning="2 + 2 = 4")]}])
+        self.write(
+            "dev", [{"messages": early}, {"messages": [user, dict(reply, reasoning="2 + 2 = 4")]}]
+        )
+        report = self.scan("--heldout", "dev")
+        issues = self.findings()
+        self.assertEqual(report["train"]["reasoning_turns"], 2)
+        self.assertEqual(report["train"]["reasoning_characters"], 18)
+        self.assertIn("inconsistent_equation", issues["1:1"])
+        self.assertNotIn("heldout_example", issues["1:1"])
+        self.assertEqual(issues["1:1"]["heldout_prompt_target"], "2:1")
+        self.assertEqual(issues["1:1"]["heldout_final_target"], "2:1")
+        self.assertEqual(issues["2:1"]["train_prompt_target"], "1:1")
+        self.assertEqual(issues["2:1"]["train_final_target"], "1:1")
+        self.assertIn("train_prompt", issues["2:2"])
+        self.assertNotIn("train_prompt_target", issues["2:2"])
+
+    def test_heldout_final_action_inside_training(self):
+        user = {"role": "user", "content": "Look up an item"}
+        call = {"role": "assistant", "tool_calls": [{"name": "lookup", "id": "call1"}]}
+        result = {"role": "tool", "tool_call_id": "call1", "content": "two"}
+        reply = {"role": "assistant", "content": "Two items."}
+        self.write(
+            "train",
+            [
+                {"messages": [user, call, result, reply]},
+                {"messages": [user, dict(call, weight=0), result, reply]},
+            ],
+        )
+        self.write(
+            "dev",
+            [
+                {"messages": [user, call]},
+                {"messages": [user, call, result, dict(reply, content="Something else.")]},
+                {"messages": [user, call, result]},
+            ],
+        )
+        report = self.scan("--heldout", "dev")
+        issues = self.findings()
+        self.assertEqual(report["inputs"][1]["issues"]["train_prompt_target"], 3)
+        self.assertEqual(report["inputs"][1]["issues"]["train_final_target"], 1)
+        self.assertNotIn("train_example", report["heldout"]["issues"])
+        self.assertEqual(issues["1:1"]["heldout_final_target"], "2:1")
+        self.assertNotIn("heldout_final_target", issues["1:2"])
+        self.assertEqual(issues["2:1"]["train_final_target"], "1:1")
+        self.assertNotIn("train_final_target", issues["2:2"])
+        self.assertNotIn("train_final_target", issues["2:3"])
+
+    def test_multiturn_actions_and_tool_results(self):
+        user = {"role": "user", "content": "Use a tool"}
+        call = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": x, "function": {"name": "lookup", "arguments": "{}"}} for x in ("a", "b")
+            ],
+        }
+        a, b = ({"role": "tool", "content": "8 + 2 = 11", "tool_call_id": x} for x in ("a", "b"))
+        final = {"role": "assistant", "content": "8 + 2 = 10"}
+        self.write(
+            "train",
+            [
+                {"messages": m}
+                for m in [
+                    [user, call, b, a, final],
+                    [user, call],
+                    [user, call, a, final],
+                    [user, call, a, a, b, call, a, b, final],
+                    [user, dict(final, weight=0, content="1 - 2 = 3"), user, final],
+                    [
+                        user,
+                        final,
+                        {"role": "user", "content": "again"},
+                        {"role": "assistant", "content": "8 + 2 = 11\n10"},
+                    ],
+                ]
+            ],
+        )
+        self.write("dev", [{"messages": [user, call, b, a]}])
+        report = self.scan("--heldout", "dev")
+        self.assertEqual(report["train"]["assistant_turns"], 11)
+        issues = self.findings()
+        self.assertEqual(issues["1:1"]["heldout_prompt"], "2:1")
+        self.assertNotIn("inconsistent_equation", issues["1:1"])
+        self.assertNotIn("empty_target", issues["1:2"])
+        self.assertNotIn("missing_tool_result", issues["1:2"])
+        self.assertIn("missing_tool_result", issues["1:3"])
+        self.assertIn("unmatched_tool_result", issues["1:4"])
+        self.assertIn("reused_call_id", issues["1:4"])
+        self.assertNotIn("inconsistent_equation", issues["1:5"])
+        self.assertIn("inconsistent_equation", issues["1:6"])
+        self.assertIn("multiple_targets", issues["1:6"])
+
+    def test_declared_tools_and_argument_diagnostics(self):
+        def user(i):
+            return {"role": "user", "content": f"Check item {i}"}
+
+        schema = {
+            "type": "object",
+            "properties": {
+                "n": {"type": "integer"},
+                "note": {"type": ["string", "null"]},
+                "extra": {"type": "string", "nullable": True},
+            },
+            "required": ["n"],
+            "additionalProperties": False,
+        }
+        tool = {"name": "count", "parameters": schema}
+        system = {"role": "system", "content": "", "tools": [{"function": tool}]}
+
+        def action(args, name="count"):
+            call = {"id": "a", "function": {"name": name, "arguments": args}}
+            return {"role": "assistant", "tool_calls": [call]}
+
+        valid = action('{"n":3.0,"note":null,"extra":null}')
+        result = {"role": "tool", "content": "3", "tool_call_id": "a", "name": "other"}
+        reply = {"role": "assistant", "content": "Three."}
+        self.write(
+            "train",
+            [
+                {"messages": [system, user(1), valid]},
+                {"tools": [tool], "messages": [user(2), action({"n": True, "other": 2})]},
+                {"messages": [system, user(3), action({"note": []})]},
+                {"messages": [system, user(4), action({"n": 2}, "other")]},
+                {"messages": [system, user(5), action('{"n":3,"n":1}')]},
+                {"messages": [system, user(6), valid, result, reply]},
+                {"messages": [user(7), valid]},
+                {"messages": [system, user(8), action(None)]},
+                {"messages": [system, user(9), action({"n": 3.5})]},
+            ],
+        )
+        report = self.scan()
+        issues = self.findings()
+        self.assertEqual(report["train"]["tool_calls"], 9)
+        self.assertEqual(report["train"]["calls_with_schema"], 5)
+        self.assertNotIn("1:1", issues)
+        self.assertEqual(set(issues["1:2"]), {"argument_type_mismatch", "extra_argument"})
+        self.assertEqual(
+            set(issues["1:3"]), {"argument_type_mismatch", "missing_required_argument"}
+        )
+        self.assertEqual(set(issues["1:4"]), {"undeclared_tool"})
+        self.assertEqual(set(issues["1:5"]), {"invalid_tool_arguments"})
+        self.assertEqual(set(issues["1:6"]), {"tool_result_name_mismatch"})
+        self.assertNotIn("1:7", issues)
+        self.assertEqual(set(issues["1:8"]), {"invalid_tool_arguments"})
+        self.assertEqual(set(issues["1:9"]), {"argument_type_mismatch"})
+
+    def test_invalid_records_and_known_coverage_gaps(self):
+        raw = [
+            b"\xff",
+            b"",
+            b"[]",
+            b'{"prompt":"x","answer":"a","answer":"b"}',
+            b'{"prompt":"x","answer":"\\ud800"}',
+            b'{"prompt":"x","answer":NaN}',
+            b'{"messages":[{"role":"assistant","content":[]}]}',
+            b'{"prompt":"x","answer":"a","response":"b"}',
+            b'{"prompt":"x","answer":"ok","scored_tokens":true}',
+            b'{"prompt":"x"}',
+        ]
+        good = {"prompt": "Q", "completion": "", "scored_tokens": 0, "finish_reason": "length"}
+        (self.root / "train").write_bytes(b"\n".join(raw) + b"\n" + encode(good))
+        self.write("dev", [{"messages": [{"role": "reviewer", "content": "x"}]}])
+        r = self.scan("--heldout", "dev", code=1)
+        self.assertEqual([s["invalid"] for s in r["inputs"]], [len(raw), 1])
+        self.assertEqual(r["train"]["rows"], 1)
+        self.assertEqual(
+            r["train"]["issues"], {"empty_target": 1, "zero_scored_tokens": 1, "truncated": 1}
+        )
+        self.assertEqual(len(self.findings()), len(raw) + 2)
+        self.assertEqual(r["strata"][0]["sample"], ["1:11"])
+        summary = self.summarize([decision(read(self.out / "sample.jsonl")[0], "fail")])
+        self.assertEqual(summary["excluded_invalid_train_lines"], len(raw))
+        self.assertEqual(summary["estimate_for_readable_train_rows"]["confidence_95"], [1, 1])
+
+    def test_independent_evidence(self):
+        cases = [
+            ("1/2", {"number": "0.50"}),
+            ("1/2", {"number": "2"}),
+            ("1/0", {"number": "1"}),
+            ("3 then 4", {"number": "4"}),
+            ("-1.1", {"number": "-11/10"}),
+            ('{"a":true,"b":[0]}', {"json": {"b": [0], "a": True}}),
+            ('{"a":1}', {"json": {"a": True}}),
+            ('{"a":1,"a":2}', {"json": {"a": 2}}),
+            ('{"a":1.00000000000000000001}', {"json": {"a": 1}}),
+            ("A ", {"exact": "A"}),
+            ("A ", {"exact": "A "}),
+            ("?", {"status": "unknown"}),
+            ("ok", {"status": "pass"}),
+            ("wrong", {"status": "fail"}),
+            ("other", None),
+        ]
+        rows = [{"prompt": f"Q{i}", "completion": text} for i, (text, _) in enumerate(cases)]
+        self.write("train", rows)
+        self.write(
+            "checks.gz",
+            [
+                {
+                    "sha256": hashlib.sha256(encode(row)).hexdigest(),
+                    "checks": {"oracle.v1": rule} if rule else {},
+                }
+                for row, (_, rule) in zip(rows, cases, strict=True)
+            ],
+        )
+        r = self.scan("--checks", "checks.gz", code=1)
+        stats = r["train"]["reference_checks"]["oracle.v1"]
+        self.assertEqual(stats, {"pass": 5, "fail": 8, "unknown": 1, "not_run": 1})
+        reference = r["train"]["reference_coverage"]
+        self.assertEqual(reference.pop("failed_row_exposure")["scored_tokens"]["known_rows"], 0)
+        self.assertEqual(
+            reference,
+            {
+                "any_check": 14,
+                "any_pass_or_fail": 13,
+                "any_fail": 8,
+                "any_unknown": 1,
+                "no_checks": 1,
+            },
+        )
+        issues = self.findings()
+        self.assertEqual(
+            {k for k, v in issues.items() if "fail.oracle.v1" in v},
+            {f"1:{n}" for n in [2, 3, 4, 7, 8, 9, 10, 14]},
+        )
+        self.assertEqual(issues["1:12"], {"unknown.oracle.v1": None})
+        self.assertNotIn("1:15", issues)
+
+    def test_count_rows_once_across_checks_and_bind_review_content(self):
+        a = {"prompt": "p", "answer": "a", "scored_tokens": 7}
+        b = {"prompt": "q", "answer": "b", "scored_tokens": 0}
+        self.write("train", [a, b])
+        rules = {"first": {"exact": "1"}, "second": {"exact": "2"}, "third": {"status": "unknown"}}
+        self.write(
+            "checks",
+            [
+                {"sha256": hashlib.sha256(encode(row)).hexdigest(), "checks": items}
+                for row, items in [(a, rules), (b, {})]
+            ],
+        )
+        report = self.scan("--checks", "checks", "--include-text", code=1)
+        coverage = report["train"]["reference_coverage"]
+        self.assertEqual(coverage["any_fail"], 1)
+        self.assertEqual(coverage["any_unknown"], 1)
+        self.assertEqual(
+            coverage["failed_row_exposure"]["scored_tokens"], {"known_rows": 1, "known_sum": 7}
+        )
+        first, second = read(self.out / "sample.jsonl")
+        self.summarize([decision(dict(first, row=b), "fail")], code=2)
+        review = self.summarize([decision(first, "fail"), decision(second, "pass")])
+        exposure = review["sample"]["exposure_by_verdict"]
+        self.assertEqual(exposure["fail"]["scored_tokens"], {"known_rows": 1, "known_sum": 7})
+        self.assertEqual(exposure["pass"]["scored_tokens"], {"known_rows": 1, "known_sum": 0})
+        self.assertEqual(exposure["fail"]["stepped_tokens"], {"known_rows": 0, "known_sum": 0})
+
+    def test_evidence_alignment_and_bad_references(self):
+        records = [{"prompt": p, "answer": "1"} for p in ("a", "b")]
+        self.write("train", records)
+        a, b = [
+            {"sha256": hashlib.sha256(encode(row)).hexdigest(), "checks": {}} for row in records
+        ]
+        for i, items in enumerate(
+            ([b, a], [a], [a, b, b], [a, dict(b, checks={"math": {"number": "1/0"}})])
+        ):
+            self.write("checks", items)
+            self.cli("scan", "train", "--checks", "checks", "--out", str(i), code=2)
+            self.assertFalse((self.root / str(i) / "report.json").exists())
+
+    def test_unavailable_text_target_is_unknown(self):
+        action = {
+            "messages": [
+                {"role": "user", "content": "Request weather"},
+                {"role": "assistant", "tool_calls": [{"id": "c"}]},
+            ]
+        }
+        self.write("train", [action])
+        self.write(
+            "checks",
+            [
+                {
+                    "sha256": hashlib.sha256(encode(action)).hexdigest(),
+                    "checks": {"ref": {"exact": "sunny"}, "schema": {"json": 0}},
+                }
+            ],
+        )
+        report = self.scan("--checks", "checks")
+        self.assertEqual(report["train"]["reference_checks"]["ref"]["unknown"], 1)
+        self.assertEqual(report["train"]["reference_checks"]["schema"]["unknown"], 1)
+        self.assertEqual(report["train"]["reference_coverage"]["any_pass_or_fail"], 0)
+
+    def test_corrupt_gzip_and_malformed_records(self):
+        (self.root / "partial.gz").write_bytes(gzip.compress(encode({"prompt": "test"}))[:-3])
+        self.write("train", [{"prompt": "p", "answer": "a"}])
+        self.cli("scan", "train", "--heldout", "partial.gz", "--out", "broken", code=2)
+        self.assertFalse((self.root / "broken/report.json").exists())
+        self.write(
+            "train",
+            [
+                {"instruction": "problem", "answer": "bad"},
+                {"prompt": "p", "output": "ambiguous", "answer": "a"},
+                {"messages": [{"role": "user", "content": "something"}], "input": "missing"},
+            ],
+        )
+        report = self.scan(code=1)
+        self.assertEqual(report["inputs"][0]["invalid"], 3)
+        self.assertIsNone(self.summarize([], code=1)["estimate_for_readable_train_rows"])
+
+    def test_replay_and_manifest(self):
+        self.write("train", [{"prompt": str(i), "answer": str(i)} for i in range(50)])
+        self.write("dev", [{"prompt": "other"}])
+        r = self.scan("--heldout", "dev", "--per-stratum", "3")
+        self.assertEqual(
+            r,
+            self.scan(
+                "--heldout", "dev", "--per-stratum", "3", "--expect", "run/report.json", out="same"
+            ),
+        )
+        self.assertEqual(read(self.out / "sample.jsonl"), read(self.root / "same/sample.jsonl"))
+        self.cli("scan", "train", "--out", "run", code=2)
+        self.cli("scan", "train", "--out", "missing", "--expect", "run/report.json", code=2)
+        self.write("dev", [{"prompt": "changed"}])
+        self.cli(
+            "scan",
+            "train",
+            "--heldout",
+            "dev",
+            "--out",
+            "changed",
+            "--expect",
+            "run/report.json",
+            code=2,
+        )
+        self.write("train", [])
+        self.cli("scan", "train", "--out", "empty", code=2)
+        self.assertEqual(json.loads((self.out / "report.json").read_bytes()), r)
+
+    def test_weighted_estimate_keeps_investigations_separate(self):
+        self.write(
+            "train",
+            [
+                {
+                    "source": "big" if i < 90 else "small",
+                    "prompt": str(i),
+                    "answer": "repeated line\n" * 3,
+                }
+                for i in range(100)
+            ],
+        )
+        self.write("dev", [{"prompt": "heldout private content"}])
+        self.scan("--heldout", "dev", "--per-stratum", "5", "--examples", "3", "--include-text")
+        sample = read(self.out / "sample.jsonl")
+        risk = read(self.out / "targeted.jsonl")
+        self.assertEqual((len(sample), len(risk)), (10, 3))
+        self.assertEqual(len({item["ref"] for item in sample + risk}), 13)
+        self.assertTrue(all(item["ref"].startswith("1:") for item in sample + risk))
+        self.assertNotIn("heldout private content", (self.out / "sample.jsonl").read_text())
+        labels = [
+            decision(item, "fail" if item["row"]["source"] == "small" else "pass")
+            for item in sample
+        ]
+        result = self.summarize(labels + [decision(item, "fail") for item in risk])
+        self.assertEqual(result["targeted_only"]["fail"], 3)
+        self.assertEqual(result["sample"]["fail"], 5)
+        comparison = json.loads(self.review("compare", "run/report.json", "reviews").stdout)
+        self.assertEqual(comparison["sample"]["by_verdict"]["fail"]["no_flags"], 0)
+        self.assertEqual(comparison["targeted_only"]["by_verdict"]["fail"]["no_checks"], 3)
+        estimate = result["estimate_for_readable_train_rows"]
+        self.assertAlmostEqual(estimate["defect_rate"], 0.10)
+        radius = math.sqrt(math.log(40) * (0.9**2 + 0.1**2) / 10)
+        self.assertAlmostEqual(estimate["confidence_95"][0], 5 / 100)
+        self.assertAlmostEqual(estimate["confidence_95"][1], 0.1 + radius)
+        self.assertEqual(estimate, self.summarize(labels)["estimate_for_readable_train_rows"])
+
+    def test_review_gaps_and_corruption(self):
+        self.write("train", [{"prompt": str(i), "answer": "a"} for i in range(4)])
+        self.scan()
+        a, b, c, d = read(self.out / "sample.jsonl")
+        summary = self.summarize(
+            [
+                decision(a, "fail"),
+                decision(b, "pass"),
+                decision(c, "uncertain", "missing_evidence"),
+            ],
+            code=1,
+        )
+        self.assertEqual(summary["sample"]["pending"], 1)
+        self.assertEqual(summary["sample"]["uncertain"], 1)
+        estimate = summary["estimate_for_readable_train_rows"]
+        self.assertIsNone(estimate["defect_rate"])
+        self.assertEqual(estimate["confidence_95"], [0.25, 0.75])
+        self.assertEqual(estimate["unresolved_range"], [0.25, 0.75])
+        valid = decision(a, "pass")
+        for bad in (
+            [valid, valid],
+            [dict(valid, audit_id="other")],
+            [dict(valid, ref="1:5")],
+            [dict(valid, verdict="maybe")],
+            [dict(valid, evidence="")],
+            [dict(valid, verdict="fail")],
+        ):
+            self.summarize(bad, code=2)
+        report = json.loads((self.out / "report.json").read_bytes())
+        report["strata"][0]["sample"].remove(d["ref"])
+        (self.out / "report.json").write_bytes(encode(report))
+        self.summarize([valid], code=2)
+
+    def test_pending_batches_and_review_reuse(self):
+        self.write(
+            "train", [{"prompt": str(i), "answer": "private", "source": "a"} for i in range(4)]
+        )
+        old = self.scan("--include-text")
+        self.review("batch", "run/report.json", "--limit", "1", "--include-text", "--out", "first")
+        (first,) = read(self.root / "first")
+        self.assertEqual(first["row"]["answer"], "private")
+        self.write("submitted", [decision(first, "fail")])
+        self.review("collect", "run/report.json", "submitted", "--out", "ledger")
+        self.assertNotIn("row", read(self.root / "ledger")[0])
+        self.assertEqual((self.root / "ledger").stat().st_mode & 0o077, 0)
+        self.review(
+            "batch", "run/report.json", "--completed", "ledger", "--source", "a", "--out", "rest"
+        )
+        rest = read(self.root / "rest")
+        self.assertEqual(len(rest), 3)
+        self.assertNotIn(first["ref"], [x["ref"] for x in rest])
+        self.assertNotIn("row", rest[0])
+        self.review("collect", "run/report.json", "submitted", "--out", "ledger", code=2)
+        self.review("collect", "run/report.json", "submitted", "ledger", "--out", "dup", code=2)
+        self.assertFalse((self.root / "dup").exists())
+
+        rerun = self.scan("--include-text", "--label", "new checks", out="again")
+        self.review("collect", "again/report.json", "ledger", "--out", "bare", code=2)
+        self.review(
+            "collect",
+            "again/report.json",
+            "ledger",
+            "--previous-report",
+            "run/report.json",
+            "--out",
+            "carried",
+        )
+        (carried,) = read(self.root / "carried")
+        self.assertEqual(carried["audit_id"], rerun["audit_id"])
+        self.assertEqual(carried["source_audit_id"], old["audit_id"])
+        self.assertEqual(carried["verdict"], "fail")
+        for changed, opts in [
+            ("no-text", []),
+            ("changed-seed", ["--include-text", "--seed", "19"]),
+        ]:
+            self.scan(*opts, out=changed)
+            self.review(
+                "collect",
+                changed + "/report.json",
+                "ledger",
+                "--previous-report",
+                "run/report.json",
+                "--out",
+                "wrong",
+                code=2,
+            )
+        self.write(
+            "train", [{"prompt": str(i), "answer": "other", "source": "a"} for i in range(4)]
+        )
+        self.scan("--include-text", out="changed")
+        self.review(
+            "collect",
+            "changed/report.json",
+            "ledger",
+            "--previous-report",
+            "run/report.json",
+            "--out",
+            "wrong",
+            code=2,
+        )
+        self.assertFalse((self.root / "wrong").exists())
+
+    def test_review_helper_rejects_changed_copies(self):
+        row = {"prompt": "p", "answer": "original"}
+        self.write("train", [row, row])
+        self.scan("--include-text", "--per-stratum", "1")
+        self.review("batch", "run/report.json", "--targeted", "--out", "targeted")
+        (extra,) = read(self.root / "targeted")
+        self.review("batch", "run/report.json", "--refs", extra["ref"], "--out", "foreign", code=2)
+        (entry,) = read(self.out / "sample.jsonl")
+        entry["row"]["answer"] = "corrupt"
+        self.write("run/sample.jsonl", [entry])
+        self.review("batch", "run/report.json", "--include-text", "--out", "corrupt", code=2)
+        self.assertFalse((self.root / "corrupt").exists())
+
+    def test_compare_partial_checks_with_whole_review(self):
+        rows = [
+            {"prompt": "p", "answer": "right final with a bad derivation"},
+            {"prompt": "q", "answer": "unsupported assertion"},
+            {"prompt": "r", "answer": "3"},
+            {"prompt": "s", "answer": "unresolved"},
+            {"not_a_task": "invalid"},
+        ]
+        self.write("train", rows)
+        rules = [
+            {"final": {"status": "pass"}},
+            {},
+            {"sum": {"number": "4"}, "units": {"status": "unknown"}},
+            {},
+            {},
+        ]
+        checks = [
+            {"sha256": hashlib.sha256(encode(r)).hexdigest(), "checks": c}
+            for r, c in zip(rows, rules, strict=True)
+        ]
+        self.write("checks", checks)
+        self.scan("--checks", "checks", code=1)
+        forms = read(self.out / "sample.jsonl")
+        self.write("ledger", [decision(item, "fail") for item in forms[:3]])
+        args = ("compare", "run/report.json", "ledger")
+        self.review(*args, code=2)
+        comparison = json.loads(self.review(*args, "--checks", "checks").stdout)
+        counts = comparison["sample"]["by_verdict"]
+        self.assertEqual(counts["pending"]["rows"], 1)
+        self.assertEqual(
+            counts["fail"],
+            {
+                "rows": 3,
+                "no_flags": 2,
+                "no_checks": 1,
+                "all_applied_checks_pass": 1,
+                "any_failed_check": 1,
+                "any_unknown_check": 1,
+            },
+        )
+        self.assertCountEqual(comparison["sample"]["unflagged_failures"], ["1:1", "1:2"])
+        self.assertEqual(comparison["targeted_only"]["by_verdict"], {})
+        self.write("tampered", [*checks[:-1], dict(checks[-1], sha256="wrong")])
+        self.review(*args, "--checks", "tampered", code=2)
+        findings = self.out / "findings.jsonl"
+        raw = findings.read_bytes()
+        findings.write_bytes(raw + raw)
+        self.review(*args, "--checks", "checks", code=2)
+        findings.write_bytes(b"")
+        self.review(*args, "--checks", "checks", code=2)
+
+    def test_inspect_verifies_whole_shard_outside_the_draw(self):
+        rows = [{"prompt": "p", "answer": "a"}, {"prompt": "another", "answer": "b"}]
+        self.write("train", rows)
+        self.write("held.jsonl.gz", [{"prompt": "p"}])
+        report = self.scan("--heldout", "held.jsonl.gz", "--per-stratum", "0", "--examples", "0")
+        self.assertEqual(report["review_rows"], {})
+        cmd = ("inspect", self.out / "report.json")
+        self.review(*cmd, "train", "--refs", "1:2", "1:1", "--out", "records")
+        out = read(self.root / "records")
+        self.assertEqual([x["row"] for x in out], rows)
+        self.assertEqual({x["audit_id"] for x in out}, {report["audit_id"]})
+        self.assertEqual({x["role"] for x in out}, {"train"})
+        self.review(*cmd, "held.jsonl.gz", "--refs", "2:1", "--out", "peer")
+        self.assertEqual(read(self.root / "peer")[0]["role"], "heldout")
+        for refs in (["1:1", "2:1"], ["1:1", "1:1"], ["1:3"], ["0:1"], ["3:1"], ["1:a"], ["2:1"]):
+            self.review(*cmd, "train", "--refs", *refs, "--out", "rejected", code=2)
+            self.assertFalse((self.root / "rejected").exists())
+        self.write("train", [rows[0], dict(rows[1], answer="changed")])
+        self.review(*cmd, "train", "--refs", "1:1", "--out", "rejected", code=2)
+        self.assertFalse((self.root / "rejected").exists())
+
+    def test_no_sample_no_estimate(self):
+        self.write("train", [{"prompt": "test", "answer": "ok"}])
+        self.scan("--per-stratum", "0")
+        self.assertIsNone(self.summarize([], code=1)["estimate_for_readable_train_rows"])
+
+
+if __name__ == "__main__":
+    unittest.main()

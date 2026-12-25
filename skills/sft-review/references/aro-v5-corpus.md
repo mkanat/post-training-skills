@@ -1,0 +1,187 @@
+# Audit a packed ARO v5 corpus
+
+Use [audit_aro_v5.py](../scripts/audit_aro_v5.py) for a published, single-bucket
+ARO v5 SFT build at length 2048. It uses the project's reader offline. For other
+formats, follow the [general procedure](corpus-audit.md) and replace the
+format-specific pieces. This adapter never starts a training run or calls a tool
+from a demonstration.
+
+## Inputs and environment
+
+Use a trusted ARO project environment with `aro.data`, its tokenizer, NumPy and
+CPU PyTorch available to Python. Run on a little-endian host. The optional span
+check uses a trusted C++20 compiler, `c++` or the executable named by `CXX`.
+Keep temporary space private, with enough room for the decoded views, check
+ledger and SQLite index. Use fewer workers if memory is limited. Each worker
+loads the project libraries and tokenizer.
+
+Point `SKILL` at the directory containing this skill's `SKILL.md`. Set `DATA` to
+an immutable local bundle root with the following layout.
+
+```text
+tokenizer.json
+token_byte_lengths.bin
+<one build directory>/
+    manifest.json
+    build_receipt.json
+    COMPLETE.json
+    eval_exclusions.json
+    sft_L2048/{ids.bin,mask.bin,meta.jsonl}
+public_posttrain_eval/    # All JSON suites pinned in the receipt
+public_base_eval/         # Optional public JSON suites
+b01_eval/                 # Optional dev.bin, final.bin, *_capability.jsonl,
+                          # long_docs.json and pg19_eval.json
+```
+
+Check access and provenance first. The inventory records digests of all files
+present, including any extra notes. A checksum in a downloaded file alone cannot
+authenticate its source. The adapter checks all build-pinned public suites and
+reports missing standard optional splits in `verified.json`. Confirm the
+intended roster and inspect `held.json` for any unsupported external split.
+
+## Run and reproduce
+
+Run from the ARO checkout. Choose the seed and sample size before inspection.
+This example uses ten rows per stratum as a pilot. Keep the private work
+directory outside `DATA` and the source tree.
+
+```sh
+work=$(mktemp -d)
+run_audit() {
+  .venv/bin/python -B "$SKILL/scripts/audit_aro_v5.py" "$DATA" \
+    --workers 4 --seed 1729 --per-stratum 10 --examples 2 "$@"
+}
+run_audit --out "$work/first"
+```
+
+Add `--include-text` to retain `views/train.jsonl`, `views/held/` and private
+copies of selected training records. Otherwise views are temporary and the
+review forms contain references. Use `--max-context` to match the evaluation
+context limit. Use `--skip-spans` only when deliberately omitting contiguous
+token checks. Other overlap checks still run. Do not interpret omitted checks as
+zero matches.
+
+An exit status of 1 with a completed `result.json` means an independent check
+failed or the frozen exclusions matched. Inspect the results. A missing
+`result.json` means the attempt is incomplete. Keep the original run and use a
+fresh directory after resolving an error. Status 0 still requires review.
+
+```sh
+run_audit --out "$work/replay" --expect "$work/first/result.json"
+```
+
+Use the same options on both invocations, including text retention if enabled.
+Decoder parallelism may change. The replay compares inputs, plan, adapter,
+reader and library versions, audit ID and every generated file's size and hash.
+A changed bundle or program needs a fresh baseline. Save the old result. Keep
+decisions and later reports outside the hashed outputs.
+
+## Read the evidence
+
+| Files                                                                   | What to check                                                                                                                                                                                             |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inputs.json`, `plan.json`, `result.json`                               | Input inventory, frozen settings, code fingerprints, generated artifact hashes and exit status.                                                                                                           |
+| `verified.json`, `decoded.json`                                         | Build rows and tokens, scheduled prefix, unused tail by subtraction, assistant actions, tools and reasoning. Actual stepped exposure still requires run evidence.                                         |
+| `held.json`, `view_manifest.json`                                       | Ordered map from scanner shard numbers to original files, row counts, view hashes and records ending in partial UTF-8.                                                                                    |
+| `scan/report.json`, `scan/findings.jsonl`                               | Generic scan coverage, check failures, overlap witnesses and diagnostic flags. A training reference `1:N` points to the Nth packed occurrence in physical order. Its `window` and `index` are zero-based. |
+| `checks.jsonl`, `evidence.json`                                         | One line-bound check set per training occurrence, per-check outcomes and source-specific pattern counts.                                                                                                  |
+| `candidates.jsonl`, `templates.json`                                    | Private row pointers for failures, unknowns, pattern hits and comparison populations. Template groups contain counts and a witness ref. A group or a pattern hit need not be erroneous.                   |
+| `exact_wire.json`, `wire_witnesses.jsonl`                               | Direct token comparisons for conversation records in capability panels. Distinguish identical prompts, shared opening replies, complete held-out final actions, long actions and full conversations.      |
+| `spans.json`, `train_spans.tsv`, `held_spans.tsv`, `public_spans.jsonl` | Longest exact token matches on each side, when enabled. Inspect common boilerplate and numeric sequences before assigning leakage.                                                                        |
+| `scan/sample.jsonl`, `scan/targeted.jsonl`                              | Review the probability draw first, then the separate diagnostic cases.                                                                                                                                    |
+
+Use the [review helper](../scripts/review_cases.py) and the general
+[semantic review procedure](corpus-audit.md#review-a-probability-sample). The
+report for `batch`, `collect`, `compare` and `summarize` is `scan/report.json`.
+Supply the run's `--checks checks.jsonl` for `compare`. Fill a separate ledger
+with evidence for each reviewed demonstration. The adapter can reproduce the
+evidence and sample. It cannot reproduce a reviewer's judgment from the corpus
+alone.
+
+Use `review_cases.py inspect` on `views/train.jsonl` or a file under
+`views/held/` to retrieve other candidate and overlap witnesses by reference. If
+you discarded the views, make another run with `--include-text` in private
+storage. Use the original report and the regenerated input shard for `inspect`.
+The helper verifies the complete shard hash before writing any copies.
+
+### Trace a held-out tool call through the split rule
+
+For runs with capability comparisons,
+[trace_aro_v5.py](../scripts/trace_aro_v5.py) checks the first recorded training
+witness for every complete held-out `final_target` match. Run it in the same ARO
+environment, keeping the output outside the audited run.
+
+```sh
+.venv/bin/python -B "$SKILL/scripts/trace_aro_v5.py" "$DATA" "$work/first" \
+  > "$work/split-trace.json"
+```
+
+The script verifies input and witness identities, compares the original token
+sequences, reconstructs both conversations and applies the SFT content split
+function to each. Inspect pairs where the shorter record ends at the first call,
+the full record continues and the assignments differ. Check whether the
+builder's first-exchange filter considers pending calls. This diagnostic only
+tests the content rule. Other filters, raw parent identities, template families
+and historical split parameters can change the actual routing. The output
+includes the split code hashes so later changes can be identified.
+
+## Adapt the implementation
+
+- [Bundle verification](../scripts/aro_v5/bundle.py) checks completion and
+  manifest identities, raw digests, tokenizer byte lengths, evaluation pins and
+  frozen exclusions. Reconcile every scheduled update against window metadata.
+- [Decoding](../scripts/aro_v5/decode.py) compares the production batch with the
+  shifted raw uint16 IDs and unpacked mask. It independently locates roles and
+  actions, checks tool and reasoning envelopes, compares generation prefixes,
+  re-renders every record and verifies EOD and padding. Preserve the packed
+  occurrence order when changing the worker count.
+- [Held-out views](../scripts/aro_v5/heldout.py) preserve file order.
+  Fill-in-the-middle prompts are reconstructed for text comparison. A document
+  ending in an incomplete UTF-8 sequence retains the remaining bytes as hex.
+  Span checks still use original document IDs. Public prompt, answer, code,
+  test, setup, suffix and choice fields are tokenized individually where
+  supplied.
+- [Raw overlap](../scripts/aro_v5/overlap.py) compares each assistant prefix and
+  action. A `final_target` match can cover the entire held-out record even when
+  training continues. Panel counts use the stored assistant payload mask and
+  require body length plus one to fit the chosen context. The raw match counts
+  also include overlength examples. A match matters to a downstream score only
+  when the evaluation is used for that model.
+- [Span search](../scripts/aro_v5/spans.cpp) indexes held-out 32-token anchors
+  every 16 tokens and verifies matching IDs before extending both ends. Every
+  contiguous match of at least 48 tokens contains such an anchor. Keep a longest
+  witness per training occurrence and held-out suite and one per held-out row.
+  The seven TSV columns are training ordinal, held-out shard, held-out ordinal,
+  field, training offset, held-out offset and length. Ordinals and shards start
+  at one. Offsets start at zero. Field 0 is the original body. Public fields
+  start at 1 in the order defined by `public` in `heldout.py`. The reader
+  independently verifies each retained slice. Shorter strings, paraphrases and
+  different tokenizations need other checks.
+- [Independent checks](../scripts/aro_v5/evidence.py) use the
+  [task solvers](../scripts/aro_v5/oracles.py) and
+  [instruction checks](../scripts/aro_v5/if_patterns.py). They recompute local
+  math answers, evidence IDs and abstentions, warehouse state transitions,
+  selected Python tool answers and simple function contracts. They also check
+  syntax, requested trace presence and explicit word and letter constraints.
+  Python is parsed statically. Tool observations are checked for consistency
+  within a transcript. A syntax pass cannot establish program correctness or
+  faithful execution. A trace presence check cannot validate the reasoning.
+- [Follow-up probes](../scripts/aro_v5/patterns.py) look for missing quantities,
+  ungrounded numerical arguments, sentence and pronoun constraints, SQL
+  formatting and other repeated patterns. These probes include denominators.
+  Compare task descriptions against the actual prompts and inspect both hits and
+  controls. A keyword inside a compound field, for example, may warrant
+  uncertainty. Preserve the distinction between local language constraints and a
+  benchmark's versioned scoring rules.
+
+When templates or data sources change, recalibrate the narrow solvers on
+positive and negative controls and report any new coverage gaps. Never apply a
+template solver to unrelated prompts solely because a source label looks
+similar. An unsupported answer can remain unknown. If a changed grammar breaks a
+check, inspect the original row and revise the check before rerunning.
+
+The repository tests use synthetic records. From the skills checkout, run
+`python3 -B -m unittest discover -s tests`. With the ARO environment, set
+`SFT_V5_BUNDLE` to the trusted local root and use the ARO interpreter for the
+same command to exercise a generated fixture with production packing, reading,
+tool turns, arithmetic and a deliberately corrupted mask.

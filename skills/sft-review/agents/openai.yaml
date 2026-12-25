@@ -1,6 +1,7 @@
 interface:
   display_name: "SFT Review and Repair"
-  short_description: "Audit and repair LLM supervised fine-tuning pipelines"
+  short_description:
+    "Audit and repair SFT corpora, training pipelines and evals"
   default_prompt:
     "Use $sft-review to review and repair this SFT pipeline, including
-    evaluation and regression tests."
+    demonstration quality, evaluation and regression tests."

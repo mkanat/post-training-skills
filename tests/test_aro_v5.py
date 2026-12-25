@@ -1,0 +1,480 @@
+"""Optional ARO adapter and span matcher tests. Normal runs need no training data."""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from aro_v5 import bundle, evidence, if_patterns, oracles, overlap, patterns  # noqa: E402
+
+
+class BundleTest(unittest.TestCase):
+    def test_schedule_is_a_prefix(self):
+        meta = [
+            {
+                "record_ids": [i],
+                "sources": ["s"],
+                "domains": ["d"],
+                "record_scored_tokens": [i],
+                "scored_tokens": i,
+                "used_positions": 10,
+            }
+            for i in (1, 2, 3)
+        ]
+        manifest = {
+            "buckets": {"2048": {"scored_tokens": 6, "num_windows": 3, "used_positions": 30}},
+            "total_records": 3,
+            "domain_scored_tokens": {"d": 6},
+            "scored_tokens_by_source": {"s": 6},
+        }
+        plan = {
+            "total_steps": 2,
+            "total_packed_positions": 4096,
+            "update_scored_tokens": [1, 2],
+            "domain_scored_tokens": {"d": 3},
+            "source_scored_tokens": {"s": 3},
+            "total_scored_tokens": 3,
+        }
+        receipt = {"scheduled_prefix": plan, "sft_scored_tokens_actual": 6}
+        summary = bundle.reconcile(meta, manifest, receipt)
+        self.assertEqual(summary["scheduled_records"], 2)
+        self.assertEqual(summary["total_scored"], 6)
+        self.assertEqual(summary["scheduled_scored"], 3)
+        plan["update_scored_tokens"] = [2, 1]
+        with self.assertRaisesRegex(ValueError, "per-update"):
+            bundle.reconcile(meta, manifest, receipt)
+
+    def test_panel_ends_at_first_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b = bundle.Bundle(root, root)
+            basic = [1, 51, 88, 2, 80, 1, 52, 10, 99, 11, 2]
+            full = [*basic, 80, 1, 53, 81, 2, 80, 1, 52, 93, 2]
+            (root / "sft_L2048").mkdir()
+            bundle.save(root / "manifest.json", {"assistant_header_ids": [1, 52]})
+            meta = {"record_scored_tokens": [6]}
+            (b.shard / "meta.jsonl").write_bytes(bundle.pack(meta))
+            (b.shard / "ids.bin").write_bytes(
+                struct.pack("<2049H", 0, *full, 0, *[3] * (2047 - len(full)))
+            )
+            doc = {
+                "body_ids": basic,
+                "source": "sim",
+                "kind": "call",
+                "assistant_payload_mask": [0] * 8 + [1, 0, 0],
+            }
+            other = dict(doc, body_ids=[*basic[:-3], 97, 11, 2])
+            fn = "dev_capability.jsonl"
+            (root / fn).write_bytes(bundle.pack(doc) + bundle.pack(other))
+            stats = overlap.compare(
+                b,
+                [{"shard": 2, "path": fn}],
+                {"scheduled_windows": 1, "total_records": 1},
+                root,
+                2048,
+            )
+            self.assertIsNotNone(stats)
+            if stats is None:
+                self.fail("missing result")
+            self.assertEqual(stats["held"]["dev_capability"]["prefix"], 2)
+            self.assertEqual(stats["held"]["dev_capability"]["final_target"], 1)
+            self.assertNotIn("full", stats["held"]["dev_capability"])
+            self.assertEqual(stats["panels"]["dev_capability"]["sim.call.final_target.tokens"], 1)
+
+
+@unittest.skipUnless(
+    shutil.which("c++") and sys.byteorder == "little", "C++20 and little-endian host needed"
+)
+class SpanTest(unittest.TestCase):
+    def test_all_offsets_against_independent_longest_substring(self):
+        rng = random.Random(17)
+
+        def noise(n):
+            return [rng.randrange(32, 4096) for _ in range(n)]
+
+        fields = {}
+        records = []
+        for offset in range(16):
+            for size in (47, 48, 49, 80):
+                # Put the match at every offset from an anchor and at both edges.
+                body = noise(size)
+                fields[2, len(fields) + 1, 1] = [99] * offset + body
+                records.append([98] * (15 - offset) + body)
+        fields[3, 1, 1] = [50] * 87
+        fields[3, 1, 2] = [50] * 99
+        records.extend([[50] * 92, noise(47), noise(48)])
+        # A matching span split across an EOD must never count.
+        fields[5, 1, 0] = records[-2][-30:] + records[-1][:30]
+        expected_train = {}
+        expected_held = {}
+        for n, record in enumerate(records, 1):
+            for (shard, item, _), field in fields.items():
+                size = (
+                    SequenceMatcher(None, record, field, autojunk=False).find_longest_match().size
+                )
+                if size >= 48:
+                    expected_train[n, shard] = max(size, expected_train.get((n, shard), 0))
+                    expected_held[shard, item] = max(size, expected_held.get((shard, item), 0))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "spans"
+            subprocess.run(
+                [
+                    "c++",
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    SCRIPTS / "aro_v5/spans.cpp",
+                    "-o",
+                    binary,
+                ],
+                check=True,
+            )
+            packed = [0]
+            with (root / "ids").open("wb") as raw:
+
+                def flush():
+                    raw.write(struct.pack("<2049H", *packed, *[3] * (2049 - len(packed))))
+
+                for record in records:
+                    if len(packed) + len(record) + 1 > 2049:
+                        flush()
+                        packed = [0]
+                    packed.extend([*record, 0])
+                flush()
+            with (root / "eval").open("wb") as raw:
+                for key, body in fields.items():
+                    raw.write(struct.pack(f"<IIII{len(body)}H", *key, len(body), *body))
+            cmd = [binary, root / "eval", root / "ids", root / "train", root / "held"]
+            subprocess.run(cmd, check=True, capture_output=True)
+            for kind, expected in [("train", expected_train), ("held", expected_held)]:
+                actual = {}
+                for n, s, h, k, i, j, length in overlap.read_hits(root / kind):
+                    key = (n, s) if kind == "train" else (s, h)
+                    self.assertNotIn(key, actual)
+                    actual[key] = length
+                    self.assertEqual(
+                        records[n - 1][i : i + length], fields[s, h, k][j : j + length]
+                    )
+                self.assertEqual(actual, expected)
+            with (root / "eval").open("ab") as bad:
+                bad.write(b"?")
+            self.assertEqual(subprocess.run(cmd, capture_output=True, check=False).returncode, 2)
+
+
+def pair(prompt, answer, source="local_math", domain="math"):
+    return {
+        "messages": [{"role": "user", "content": prompt}, {"role": "assistant", "content": answer}],
+        "source": source,
+        "domain": domain,
+        "window": 0,
+        "index": 0,
+        "scored_tokens": 4,
+    }
+
+
+class OracleTest(unittest.TestCase):
+    def test_arithmetic(self):
+        for prompt, expected in [
+            (r"Compute 64 * 3 - 9. Write the final answer inside \boxed{...}.", "183"),
+            ("Compute 64 * 3 - 9. Then halve the result.", None),
+            ("Compute 2 + (3.", None),
+            ("Is -7 <= -9? Answer true or false", "false"),
+            ("Express 1/2 + 2/4 as a reduced fraction or integer.", "1"),
+            ("Solve for x: 3x - 2 = -17.", "-5"),
+            ("Compute -44 - (-9).", "-35"),
+            ("What is the remainder when 98 is divided by 6?", "2"),
+            ("Find an answer.", None),
+        ]:
+            self.assertEqual(oracles.independent_math(prompt), expected)
+        self.assertEqual(
+            oracles.word_problem(
+                "A store has 4 boxes with 6 things each. It sells 8 things. How many remain?"
+            ),
+            16,
+        )
+        self.assertEqual(
+            oracles.word_problem(
+                "Mia buys 2 snacks at $2.45 each and 3 drinks at $0.80 each, and pays with $10.00. How many cents in change?"
+            ),
+            270,
+        )
+        self.assertEqual(oracles.prime_sum(2, 10), 17)
+        self.assertEqual(oracles.prime_sum(1, 2), 2)
+        for answer, ok in [(r"\boxed{12}", True), (r"\boxed{1/2}", False), (r"\boxed{9}", False)]:
+            checks, _ = evidence.assess(pair("Compute 4 * 3.", answer))
+            self.assertIs(checks["math.box.v1"], ok)
+        checks, _ = evidence.assess(pair("Explain.", r"\boxed{4}"))
+        self.assertIsNone(checks["math.box.v1"])
+
+    def test_grounding_and_evidence_sets(self):
+        q = (
+            "[DOC-1] Project A is assigned to lead B C at hub D.\n"
+            "[DOC-2] Hub D authorized 4 units for Project A.\n"
+            "[DOC-3] Current unit cost for Project A at hub D is 7 credits.\n"
+            "Using only the active records above, compute the total credit cost (units * unit cost) for Project A led by B C at hub D. Reply with JSON"
+        )
+        answer = '{"answer":28,"evidence_ids":["DOC-3","DOC-1","DOC-2"]}'
+        self.assertTrue(oracles.grounded(q, answer))
+        self.assertFalse(oracles.grounded(q, answer.replace("28", "29")))
+        self.assertFalse(oracles.grounded(q, answer.replace("DOC-1", "DOC-4")))
+        self.assertTrue(
+            oracles.grounded(
+                q.replace("cost for Project A at hub D", "cost for Project A at hub E"),
+                '{"answer":"INSUFFICIENT_EVIDENCE","evidence_ids":[]}',
+            )
+        )
+
+    def test_whole_word_and_patterns(self):
+        q = 'Use the word "door" at least 2 times.'
+        self.assertFalse(if_patterns.rules(q, "Door. Outdoor.")["if.word_count.v1"])
+        self.assertTrue(if_patterns.rules(q, "Door. DOOR!")["if.word_count.v1"])
+        self.assertFalse(
+            if_patterns.rules(q + ' Use the word "floor" at least 2 times.', "Door. Floor. Floor.")[
+                "if.word_count.v1"
+            ]
+        )
+        self.assertFalse(
+            if_patterns.rules('Use the word "door" less than 2 times.', "door. DOOR!")[
+                "if.word_count.v1"
+            ]
+        )
+        self.assertFalse(
+            if_patterns.rules('Include the keywords "word", "some".', "word SOMEWHERE")[
+                "if.include.v1"
+            ]
+        )
+        self.assertFalse(
+            if_patterns.rules(
+                'Do not use any of the forbidden words "one", "two".', "Lone one TWO"
+            )["if.exclude.v1"]
+        )
+        self.assertTrue(
+            if_patterns.rules('Ensure the letter "c" appears at least 2 times.', "Cactus")[
+                "if.letter_count.v1"
+            ]
+        )
+        self.assertEqual(if_patterns.rules("General essay", "none"), {})
+        self.assertFalse(patterns.has_word(patterns.BROAD, "The IT manager presented a report."))
+        self.assertTrue(patterns.has_word(patterns.PRONOUN, "They asked for a report."))
+        self.assertFalse(patterns.has_word(patterns.PRONOUN, "The theme was life."))
+        self.assertTrue(patterns.has_word(patterns.BROAD, "It was requested."))
+        self.assertFalse(
+            patterns.AGGREGATE.search("SELECT SUM(" + chr(96) + "Units" + chr(96) + ") FROM T")
+        )
+        self.assertTrue(
+            patterns.AGGREGATE.search("SELECT SUM " + chr(96) + "Units" + chr(96) + " FROM T")
+        )
+        self.assertEqual(list(patterns.counts_shape([True, {"num": [12, 34]}, 1.5])), [12, 34, 1.5])
+        self.assertEqual(len(patterns.BOUNDARY.findall("A is true. B is here? C is away. Now.")), 3)
+
+    def test_code_is_inert(self):
+        q = (
+            "Write a Python function "
+            + chr(96)
+            + "solve(nums: list[int]) -> int"
+            + chr(96)
+            + " returning the sum of elements x with -1 <= x < 4."
+        )
+        sol = "def solve(nums: list[int]) -> int:\n    return sum(x for x in nums if -1 <= x < 4)"
+        self.assertTrue(oracles.simple_code(q, ast.parse(sol)))
+        self.assertIsNone(oracles.simple_code(q, ast.parse(sol.replace("<=", "<"))))
+        self.assertIsNone(oracles.simple_code(q, ast.parse("raise AssertionError()\n" + sol)))
+        for code, ok in [("if :", False), ("raise AssertionError()", True)]:
+            text = chr(96) * 3 + "python\n" + code + "\n" + chr(96) * 3
+            checks, _ = evidence.assess(pair("Write code", text, "opencodeinstruct", "code"))
+            self.assertIs(checks["python.parse.v1"], ok)
+
+    def test_tool_binding_and_budget(self):
+        m: list[dict[str, Any]] = [
+            {},
+            {"content": "Order 2 units of SKU-1. Our total budget limit is 15 credits."},
+        ]
+
+        def call(name, args, observation):
+            key = str(len(m))
+            m.extend(
+                [
+                    {"tool_calls": [{"name": name, "id": key, "arguments": args}]},
+                    {"name": name, "tool_call_id": key, "content": json.dumps(observation)},
+                ]
+            )
+
+        call(
+            "lookup_inventory",
+            {"sku": "SKU-1"},
+            {"sku": "SKU-1", "stock": 2, "unit_price": 5, "primary_warehouse": "A"},
+        )
+        call(
+            "check_warehouse",
+            {"warehouse": "A"},
+            {"warehouse": "A", "status": "offline", "next_fallback": "B"},
+        )
+        call(
+            "check_warehouse",
+            {"warehouse": "B"},
+            {"warehouse": "B", "status": "online", "handling_fee": 2},
+        )
+        call(
+            "quote_shipment",
+            {"warehouse": "B", "quantity": 2},
+            {"warehouse": "B", "quantity": 2, "shipping_cost": 3, "handling_fee": 2},
+        )
+        m.append({"content": '{"warehouse":"B","within_budget":true,"total_cost":15}'})
+        self.assertTrue(oracles.tools(m))
+        m[1]["content"] = m[1]["content"].replace("15", "14")
+        self.assertFalse(oracles.tools(m))
+        m[1]["content"] = m[1]["content"].replace("14", "15")
+        m[3]["tool_call_id"] = "mismatch"
+        self.assertFalse(oracles.tools(m))
+
+    def test_byte_binding_and_frozen_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b = bundle.Bundle(root, root)
+            bundle.save(root / "eval_exclusions.json", {"fingerprints": [evidence.norm("LOOK")]})
+            train = root / "train"
+            record = pair("Look", "Okay", "other", "chat")
+            for text in ("look", "OKAY", "Look   Okay"):
+                self.assertTrue(evidence.exclusion(record["messages"], {evidence.norm(text)}))
+            self.assertTrue(evidence.exclusion(record["messages"], {bundle.digest(b"user:Look")}))
+            self.assertFalse(evidence.exclusion(record["messages"], {evidence.norm("elsewhere")}))
+            train.write_bytes(
+                bundle.pack(record) + bundle.pack(pair("Compute 2 + 3.", r"\boxed{6}"))
+            )
+            result, _ = evidence.build(
+                b, train, root, {"scheduled_windows": 1, "total_records": 2}, bundle.sha(train)
+            )
+            self.assertEqual(result["probes"]["frozen_exclusion"]["rows"], 1)
+            self.assertEqual(result["checks"]["math.box.v1"], {"fail": 1})
+            checks = list(bundle.rows(root / "checks.jsonl"))
+            self.assertEqual(
+                checks[0], {"sha256": bundle.digest(bundle.pack(record)), "checks": {}}
+            )
+            self.assertEqual(checks[1]["checks"]["math.box.v1"]["status"], "fail")
+
+
+@unittest.skipUnless(
+    os.getenv("SFT_V5_BUNDLE"), "opt in with a trusted local SFT_V5_BUNDLE and ARO environment"
+)
+class PackedFixtureTest(unittest.TestCase):
+    def test_first_action_split_trace(self):
+        from aro.data.chat_format import ChatConversation, render_training_record
+        from aro.data.posttrain_tasks import (
+            make_tool_world,
+            make_tool_world_reference_conversation,
+        )
+        from trace_aro_v5 import conversation_decoder, route, trace_pair
+
+        data = bundle.Bundle.locate(Path(os.environ["SFT_V5_BUNDLE"]))
+        decoder = conversation_decoder(data)
+        world = make_tool_world(41001, tok=decoder.tok)
+        full = make_tool_world_reference_conversation(world)
+        k = next(i for i, t in enumerate(full.turns) if t.role == "assistant") + 1
+        short = ChatConversation(full.turns[:k], call_only=True)
+        prefix = list(render_training_record(decoder.tok, short).record.body_ids)
+        body = list(render_training_record(decoder.tok, full).record.body_ids)
+        result = trace_pair(decoder, prefix, body)
+        self.assertTrue(result["held_ends_at_first_call"])
+        self.assertTrue(result["train_continues"])
+        self.assertEqual(result["held_content_split"], route(short))
+        self.assertEqual(result["train_content_split"], route(full))
+        self.assertFalse(trace_pair(decoder, body, body)["train_continues"])
+        with self.assertRaises(ValueError):
+            trace_pair(decoder, [0, *prefix[1:]], body)
+
+    def test_real_reader_and_renderer(self):
+        from aro.data.posttrain_data import (
+            PostTrainBuildRecipe,
+            PostTrainRow,
+            build_shards,
+            verify_build,
+        )
+        from aro.data.posttrain_tasks import (
+            make_math,
+            make_tool_world,
+            make_tool_world_reference_conversation,
+        )
+        from aro_v5 import decode
+
+        data = bundle.Bundle.locate(Path(os.environ["SFT_V5_BUNDLE"]))
+        tok = data.tokenizer()
+        training = []
+        for i in range(120):
+            task = make_math(10000 + i, level=1 + i % 3)
+            training.append(
+                PostTrainRow(
+                    task.task_id, task.group_id, "math", "local_math", task.reference_conversation
+                )
+            )
+        for i in range(20):
+            world = make_tool_world(41000 + i, tok=tok)
+            task = world.to_task()
+            training.append(
+                PostTrainRow(
+                    task.task_id,
+                    task.group_id,
+                    "tools",
+                    "local_tools",
+                    make_tool_world_reference_conversation(world),
+                )
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            b = bundle.Bundle(data.data, root / "fixture")
+            build_shards(
+                training,
+                PostTrainBuildRecipe("offline-smoke", buckets=(2048,)),
+                tok,
+                b.build,
+                tokenizer_sha256=data.manifest["tokenizer_sha256"],
+                is_fixture=True,
+            )
+            m = verify_build(b.build)
+            stats = {
+                "total_records": m.total_records,
+                "total_scored": sum(m.domain_scored_tokens.values()),
+                "total_windows": b.manifest["buckets"]["2048"]["num_windows"],
+            }
+            target = root / "view.jsonl"
+            result = decode.export(b, target, 1, stats)
+            self.assertEqual(result["stats"]["rows"], 140)
+            self.assertEqual(result["stats"]["with_call"], 20)
+            self.assertEqual(
+                {row["id"] for row in bundle.rows(target)}, {v.row_id for v in training}
+            )
+            for row in bundle.rows(target):
+                values, _ = evidence.assess(row)
+                self.assertTrue(values and all(values.values()), row["id"])
+            reader = decode.Reader(b)
+            y, mask = reader.batch(0, 1)
+            corrupt = bytearray(mask[0].tobytes())
+            corrupt[corrupt.index(1)] = 0
+            with self.assertRaises(ValueError):
+                list(
+                    decode.export_window(
+                        reader.decoder,
+                        0,
+                        y[0].tolist(),
+                        bytes(corrupt),
+                        next(bundle.rows(b.shard / "meta.jsonl")),
+                    )
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
