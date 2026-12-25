@@ -1,8 +1,9 @@
 # Audit preference quality across a run
 
-Use the parts that answer the user's question. Start before training when
-possible. A review after training can work backwards from a disputed result. Use
-the training project’s own model reader and scorer. For ARO v5, see the
+Begin with [automatic discovery and analysis](automatic-review.md). Use the
+details here to complete gaps, adapt the project reader or investigate one
+stage. Start before training when possible. A review after training can work
+backwards from a disputed result. Only for projects using ARO v5, see the
 [optional local adapter](aro-preferences.md).
 
 ## 1. Inventory and ask in stages
