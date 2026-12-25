@@ -1,0 +1,8 @@
+repos:
+  - repo: https://github.com/rbubley/mirrors-prettier
+    rev: v3.9.6
+    hooks:
+      - id: prettier
+        name: prettier (Markdown, JSON, and YAML)
+        types_or: [markdown, json, yaml]
+        args: [--write, --prose-wrap=always]

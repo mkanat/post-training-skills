@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "mkanat-post-training",
+  "owner": {
+    "name": "Max Kanat-Alexander"
+  },
+  "description": "Agent skills for reviewing and repairing LLM post-training pipelines.",
+  "plugins": [
+    {
+      "name": "post-training",
+      "source": "./",
+      "description": "Review and repair LLM post-training pipelines, from supervised fine-tuning and preference optimization to reinforcement learning with verifiable rewards.",
+      "license": "CC0-1.0",
+      "category": "engineering"
+    }
+  ]
+}

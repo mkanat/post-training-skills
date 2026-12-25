@@ -1,0 +1,12 @@
+{
+  "name": "mkanat-post-training",
+  "interface": { "displayName": "Post-training skills" },
+  "plugins": [
+    {
+      "name": "post-training",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

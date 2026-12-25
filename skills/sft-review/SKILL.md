@@ -1,0 +1,99 @@
+---
+name: sft-review
+description:
+  Review, diagnose and repair LLM supervised fine-tuning (SFT) pipelines,
+  including data, training, checkpoints, generation, evals, graders and tests.
+  Use for SFT code audits, failed runs, suspicious metrics or regressions,
+  including when only the evaluation or test harness needs repair.
+---
+
+# Review and repair SFT
+
+Determine whether the user wants findings, repairs, or an explanation of a run.
+Keep review-only work read-only. For a repair request, implement and verify the
+fix across affected boundaries. Preserve intentional behavior and unrelated
+work. A code repair alone does not authorize a paid training campaign, data
+upload or release.
+
+Use the [SFT failure report](references/sft-failure-report.md) as a diagnostic
+reference. Start with its triage table and read the sections relevant to the
+request. For an end-to-end audit cover each applicable row below, even when the
+trainer looks correct.
+
+| Trace                                                                                | Report sections |
+| ------------------------------------------------------------------------------------ | --------------- |
+| Intended behavior, parent, splits, data provenance, demonstrations, realized mixture | 01–03           |
+| Templates, exact targets, padding, truncation, packing and attention                 | 04–06           |
+| Objective, trainable parameters, numerical stability, distributed updates            | 07–10           |
+| Resume, export and inference parity                                                  | 11–12           |
+| Graders, metrics, leakage, selection, gates and regression tests                     | 12–15           |
+| Recovery, invalidated artifacts and a worked audit                                   | 16–17           |
+
+## Establish the contract
+
+- Read applicable repo instructions. Trace the actual entry point, effective
+  config, versions, worker overrides and artifacts. Use §17 for an example of
+  tracing a symptom across components.
+- Identify what the model sees and must generate, the supervised spans and end
+  tokens, weighting unit, allowed cross-example context, update clock and
+  evaluation population. Infer from task, schema, callers and fixtures. Surface
+  material ambiguity before changing policy.
+- Bind observations to a run, parent, build, checkpoint, tokenizer, prompt and
+  scorer revision where available. Separate SFT results from later preference or
+  RL stages. Treat missing evidence as unknown.
+
+## Find the first divergence
+
+Choose the smallest relevant trace. Follow it upstream and downstream when
+shared code, fixtures or cached artifacts could spread a defect.
+
+1. **Demonstration to target.** Inspect a real or sanitized example before and
+   after filtering, rendering, packing, serialization and collation. Compare
+   actual training and serving prefix IDs. Tabulate predictor index, target ID,
+   role, segment, visibility and loss weight at boundaries. Check first answer,
+   terminal, tool result, padding and truncation. Confirm exactly one shift by
+   inspecting the loss consumer. Reconcile group overlap, rejected rows and
+   scheduled versus stepped exposure.
+2. **Target to update.** Independently compute a tiny expected sum and
+   denominator. Compare preclip gradients for one batch versus unequal
+   microbatches and ranks, including a partial tail or zero local labels.
+   Determine whether the reducer sums or averages and what the framework already
+   scales. Check active optimizer parameters, LR used, finite gradients, actual
+   delta and skip behavior. Where relevant compare uninterrupted versus resumed
+   updates and exported versus in-memory predictions.
+3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
+   IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
+   Compare parent and candidate by stable item ID under one protocol. Account
+   for missing, duplicate, empty, malformed and failed cases. Test graders with
+   both a valid alternative and a plausible wrong answer. Keep generated code
+   inside approved isolation.
+4. **Test to contract.** Review tests as potential sources of error. Check
+   independent expected values, real path coverage, skipped cases, stale
+   snapshots and permissive mocks. Use §15 for differential tests and its
+   executable CPU reference for the loss and gradients in §05. A green suite or
+   falling loss alone cannot validate the pipeline.
+
+## Repair and verify
+
+- Prioritize leakage, wrong targets or updates, corrupt state and invalid
+  verdicts by impact and reach. Give each confirmed defect a minimal
+  counterexample or concrete code trace. Distinguish design risks and untested
+  hypotheses from defects. Avoid prescribing a masking policy, hyperparameter or
+  architecture without evidence.
+- Reproduce the failure when feasible. Add a focused regression with an
+  independent oracle and a neighboring valid case. Repair the earliest
+  responsible layer and affected consumers, including tests or evals. Preserve
+  versioned historical scoring when needed. Never loosen a gate to hide a
+  regression.
+- Rerun the focused check and relevant integration tests. Verify actual
+  collection and report skips. Use a small deterministic local fixture when full
+  execution is unavailable. State which distributed, hardware or behavioral
+  checks remain unverified.
+- Follow §16 to identify stale builds, caches, scores, checkpoints and
+  downstream decisions. Recover from existing evidence where sufficient. Keep
+  original results distinguishable from corrected results.
+
+Lead with material findings or verified changes. Include location, trigger,
+expected versus observed behavior, impact, repair and test evidence. State
+remaining risks, what must be rescored, regenerated or retrained, and limits on
+causal claims. If no defect is confirmed, give coverage and gaps.

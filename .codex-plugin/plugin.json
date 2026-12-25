@@ -1,0 +1,33 @@
+{
+  "name": "post-training",
+  "version": "0.1.0",
+  "description": "Review and repair LLM post-training pipelines, from supervised fine-tuning and preference optimization to reinforcement learning with verifiable rewards.",
+  "author": {
+    "name": "Max Kanat-Alexander",
+    "url": "https://github.com/mkanat"
+  },
+  "homepage": "https://github.com/mkanat/post-training-skills",
+  "repository": "https://github.com/mkanat/post-training-skills",
+  "license": "CC0-1.0",
+  "keywords": [
+    "post-training",
+    "sft",
+    "dpo",
+    "simpo",
+    "rlvr",
+    "grpo",
+    "llm",
+    "evaluation",
+    "code-review"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Post-training skills",
+    "shortDescription": "Review and repair SFT, preference training and RLVR.",
+    "longDescription": "Review and repair LLM post-training pipelines, from supervised fine-tuning and preference optimization to reinforcement learning with verifiable rewards.",
+    "developerName": "Max Kanat-Alexander",
+    "category": "Productivity",
+    "capabilities": ["Code review", "Code editing"],
+    "defaultPrompt": "Review my post-training pipeline using the skills for the stages it runs. Include evaluations and tests."
+  }
+}

@@ -1,0 +1,6 @@
+interface:
+  display_name: "RLVR Review"
+  short_description: "Audit and repair LLM RLVR runs, verifiers and evals"
+  default_prompt:
+    "Use $rlvr-review to audit and repair the RLVR pipeline, including its
+    verifiers, evaluation and regression tests."
