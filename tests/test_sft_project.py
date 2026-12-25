@@ -1,0 +1,302 @@
+"""Exercise the project entry point from unrelated local projects and interpreters."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import importlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts/audit_project.py"
+
+
+def line(row):
+    return json.dumps(row, ensure_ascii=False).encode() + b"\n"
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+class ProjectAuditTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)  # pyright: ignore[reportUninitializedInstanceVariable]
+        self.project = self.tmp / "foreign"  # pyright: ignore[reportUninitializedInstanceVariable]
+        self.data = self.project / "data"  # pyright: ignore[reportUninitializedInstanceVariable]
+        self.data.mkdir(parents=True)
+
+    def invoke(self, *args, status=1, site=False):
+        cmd = [sys.executable, "-B"]
+        if not site:
+            cmd.append("-S")
+        env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONHOME"}}
+        env["TMPDIR"] = str(self.tmp)
+        run = subprocess.run(
+            [*cmd, str(SCRIPT), *map(str, args)],
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(run.returncode, status, run.stderr + run.stdout)
+        return run.stdout + run.stderr
+
+    def test_discovery_from_checkout_without_any_training_framework(self):
+        records = [
+            {
+                "id": "1",
+                "source": "editor",
+                "instruction": "Return only valid JSON.",
+                "output": "oops",
+            },
+            {
+                "id": "2",
+                "source": "editor",
+                "conversations": [
+                    {"from": "human", "value": "Name a metal."},
+                    {"from": "gpt", "value": "Iron."},
+                ],
+            },
+            {
+                "id": "3",
+                "source": "faq",
+                "question": "A pair of socks contains how many socks?",
+                "answer": "Three.",
+            },
+            {
+                "id": "4",
+                "source": "faq",
+                "prompt": 'Use the word "cat" at least 2 times.',
+                "response": "Cat category.",
+            },
+            {
+                "id": "5",
+                "source": "faq",
+                "prompt": "A Python example.",
+                "completion": "\x60\x60\x60python\nprint(1\n\x60\x60\x60",
+            },
+        ]
+        (self.data / "train-00001-of-00002.jsonl.gz").write_bytes(
+            gzip.compress(b"".join(map(line, records[:2])))
+        )
+        (self.data / "train-00002-of-00002.jsonl").write_bytes(b"".join(map(line, records[2:])))
+        (self.data / "validation.json").write_bytes(
+            line([{"prompt": "Name a metal.", "completion": "Iron."}])
+        )
+        (self.project / "train.py").write_text("raise AssertionError('do not import me')")
+        (self.project / "tests").mkdir()
+        (self.project / "tests/train.json").write_bytes(b"broken")
+        (self.project / "data/old").symlink_to(self.tmp)
+        before = {p: p.read_bytes() for p in self.project.rglob("*") if p.is_file()}
+        stdout = self.invoke()
+        out = next(self.tmp.glob("sft-review-*"))
+        self.assertIn(str(out / "REPORT.md"), stdout)
+        self.assertEqual(
+            before, {p: p.read_bytes() for p in self.project.rglob("*") if p.is_file()}
+        )
+        self.assertEqual(out.stat().st_mode & 0o077, 0)
+        self.assertEqual(load(out / "project.json")["adapter"], "portable")
+        self.assertEqual(load(out / "summary.json")["sample"]["pending"], 5)
+        train = load(out / "scan/report.json")["train"]
+        self.assertEqual(train["rows"], 5)
+        self.assertEqual(train["reference_coverage"]["any_fail"], 3)
+        self.assertEqual(train["issues"]["heldout_final_target"], 1)
+        self.assertEqual(train["issues"]["fail.word_frequency"], 1)
+        self.assertFalse((out / "views").exists())
+        self.assertNotIn("Three.", (out / "REPORT.md").read_text())
+        sample = out / "reviews/sample.jsonl"
+        decisions = list(map(json.loads, sample.read_bytes().splitlines()))
+        for d in decisions:
+            if d["row"]["id"] == "2":
+                d.update(verdict="pass", evidence="Iron is a metal.")
+            else:
+                d.update(
+                    verdict="fail",
+                    category="contract",
+                    evidence="Incorrect value or requested format.",
+                )
+        sample.write_bytes(b"".join(map(line, decisions)))
+        self.invoke("--finish", out, "--rubric", "quality-v1")
+        summary = load(out / "summary.json")
+        self.assertEqual(summary["sample"]["pending"], 0)
+        self.assertEqual(summary["sample"]["fail"], 4)
+        self.assertEqual(summary["estimate_for_readable_train_rows"]["defect_rate"], 0.8)
+        self.assertEqual(load(out / "comparison.json")["sample"]["unflagged_failures"], ["2:1"])
+        self.assertIn("80.00%", (out / "REPORT.md").read_text())
+        self.invoke("--expect", out, "--out", self.tmp / "again")
+        self.assertEqual(load(out / "project.json"), load(self.tmp / "again/project.json"))
+        self.assertEqual(load(self.tmp / "again/summary.json")["sample"]["pending"], 5)
+        decisions[0]["row"]["id"] = "changed"
+        sample.write_bytes(b"".join(map(line, decisions)))
+        self.assertIn("differs", self.invoke("--finish", out, status=2))
+        (self.data / "validation.json").write_bytes(line([{"prompt": "different"}]))
+        self.assertIn("differ", self.invoke("--expect", out, status=2))
+
+    def test_split_json_and_prompt_completion_mask(self):
+        data = {
+            "train": [
+                {
+                    "prompt": [
+                        {"role": "user", "content": "Earlier?"},
+                        {"role": "assistant", "content": "Unscored."},
+                        {"role": "user", "content": "Next?"},
+                    ],
+                    "completion": [{"role": "assistant", "content": "Scored."}],
+                }
+            ],
+            "test": [{"question": "Earlier?", "answer": "Unscored."}],
+        }
+        (self.data / "bundle.json").write_bytes(line(data))
+        out = self.tmp / "audit"
+        self.invoke("--out", out, "--keep-views")
+        report = load(out / "scan/report.json")
+        self.assertEqual(report["train"]["assistant_turns"], 1)
+        self.assertNotIn("heldout_final_target", report["train"]["issues"])
+        self.assertEqual(load(out / "views/1.jsonl")["messages"][1]["weight"], 0)
+        self.assertEqual(
+            [i["member"] for i in load(out / "inputs.json")["inputs"]], ["train", "test"]
+        )
+
+    def test_redacted_evidence_and_exit_status(self):
+        out = self.tmp / "audit"
+        row = {
+            "prompt": "SECRET_A",
+            "answer": "SECRET_B",
+            "checks": {"untrusted": {"status": "pass"}},
+        }
+        original = line(row)
+        path = self.data / "training.jsonl"
+        path.write_bytes(original)
+        (self.data / "dev.jsonl").write_bytes(line({"question": "Test"}))
+        side = self.tmp / "checks.jsonl"
+        side.write_bytes(
+            line(
+                {
+                    "sha256": hashlib.sha256(original).hexdigest(),
+                    "checks": {"oracle": {"exact": "SECRET_C"}},
+                }
+            )
+        )
+        self.invoke("--out", out, "--checks", side, "--redact")
+        train = load(out / "scan/report.json")["train"]
+        self.assertEqual(set(train["reference_checks"]), {"oracle"})
+        self.assertEqual(train["reference_checks"]["oracle"]["fail"], 1)
+        for file in out.rglob("*"):
+            if file.is_file():
+                self.assertNotIn(b"SECRET_", file.read_bytes())
+        path.write_bytes(line({**row, "answer": "Changed"}))
+        self.assertIn("do not match", self.invoke("--checks", side, status=2))
+
+    def test_csv_tsv_and_diagnostic_reviews(self):
+        (self.data / "train.csv").write_text(
+            'prompt,completion\n"Say something","Line one\nLine two"\n'
+        )
+        (self.data / "dev.tsv.gz").write_bytes(gzip.compress(b"question\tanswer\nPing\tPong\n"))
+        out = self.tmp / "audit"
+        self.invoke("--out", out)
+        sample = out / "reviews/sample.jsonl"
+        review = load(sample)
+        self.assertEqual(review["row"]["completion"], "Line one\nLine two")
+        review.update(verdict="pass", evidence="Contains an utterance.")
+        sample.write_bytes(line(review))
+        self.invoke("--finish", out, status=0)
+        (out / "scan/findings.jsonl").write_bytes(b"{}\n")
+        self.assertIn("changed report", self.invoke("--finish", out, status=2))
+
+    def test_no_heldout_and_ambiguous_datasets(self):
+        (self.data / "export.jsonl").write_bytes(line({"prompt": "A", "answer": "B"}))
+        self.assertIn("no unambiguous training files", self.invoke(status=2))
+        for sub in ("old", "current"):
+            (self.data / sub).mkdir()
+            (self.data / sub / "train.jsonl").write_bytes(line({"prompt": "A", "answer": "B"}))
+        self.assertIn("multiple possible training", self.invoke(status=2))
+        out = self.tmp / "audit"
+        self.invoke("--train", self.data / "current", "--out", out)
+        self.assertIn("Split overlap is unknown", (out / "REPORT.md").read_text())
+        self.assertIn(
+            "supplied twice",
+            self.invoke(
+                "--train",
+                self.data / "export.jsonl",
+                "--heldout",
+                self.data / "export.jsonl",
+                status=2,
+            ),
+        )
+        self.invoke("--train", self.data / "current", "--out", out, status=2)
+
+    def test_invalid_lines_and_incomplete_adapters_have_no_clean_result(self):
+        (self.data / "train.jsonl").write_bytes(
+            b'{"prompt":"Q","prompt":"A"}\n'
+            + line({"messages": "not a chat"})
+            + line({"text": "a flattened transcript"})
+            + line({"question": "x", "answer": "y"})
+        )
+        (self.data / "validation.arrow").write_bytes(b"unsupported")
+        out = self.tmp / "audit"
+        self.invoke("--out", out)
+        self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 1)
+        self.assertEqual(load(out / "summary.json")["excluded_invalid_train_lines"], 3)
+        self.assertIn("unassigned candidate", (out / "REPORT.md").read_text())
+        self.assertIn(
+            "unsupported file", self.invoke("--train", self.data / "validation.arrow", status=2)
+        )
+
+    def test_streaming_array_and_wrappers(self):
+        val = ']. , [ ] \\\\ "/ \n☃' * 12000
+        path = self.data / "train.json.gz"
+        path.write_bytes(
+            gzip.compress(
+                line([{"question": val, "answer": "OK"}, {"instruction": "Read", "output": "book"}])
+            )
+        )
+        (self.data / "dev.json").write_bytes(line({"records": [{"prompt": "Other"}]}))
+        out = self.tmp / "audit"
+        self.invoke("--out", out, "--keep-views")
+        self.assertEqual(
+            json.loads((out / "views/1.jsonl").read_bytes().splitlines()[0])["prompt"], val
+        )
+        self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 2)
+        for bad in (b"[{},]", b"[{}", b"[[3]] false", b"[[{},]"):
+            with self.subTest(bad=bad):
+                path.write_bytes(gzip.compress(bad))
+                self.invoke(status=2)
+
+    @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "optional pyarrow environment")
+    def test_parquet(self):
+        pa = importlib.import_module("pyarrow")
+        pq = importlib.import_module("pyarrow.parquet")
+        pq.write_table(
+            pa.Table.from_pylist([{"prompt": "East", "completion": "right"}]),
+            self.data / "train.parquet",
+        )
+        (self.data / "test.jsonl").write_bytes(line({"question": "West", "answer": "left"}))
+        out = self.tmp / "audit"
+        self.invoke("--out", out, site=True)
+        self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 1)
+
+    def test_packed_discovery_does_not_import_or_run_local_code(self):
+        bundle = self.project / "tmp" / "sample"
+        build = bundle / "release"
+        (build / "sft_L2048").mkdir(parents=True)
+        for p in (
+            bundle / "tokenizer.json",
+            bundle / "token_byte_lengths.bin",
+            build / "manifest.json",
+            build / "sft_L2048/ids.bin",
+        ):
+            p.write_bytes(b"")
+        self.assertIn("packed bundle detected", self.invoke(status=2))
+
+
+if __name__ == "__main__":
+    unittest.main()

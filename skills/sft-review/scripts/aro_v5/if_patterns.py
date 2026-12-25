@@ -4,16 +4,25 @@ import re
 from collections import Counter
 
 FREQ = re.compile(r'Use the word "([A-Za-z]+)" (at least|less than) (\d+) times\.')
+ONCE = re.compile(r'Use the word "([A-Za-z]+)" at least once\.')
 TERMS = re.compile(
-    r'(?:Include the keywords |Your answer must (?:include the keywords|contain the terms) )((?:"[A-Za-z]+"(?:, )?)+)\.'
+    r"(?:Include the keywords|Be sure to mention|Your answer must (?:include the keywords|contain the terms)) "
+    r'((?:"[A-Za-z]+"(?:, )?)+)\.'
 )
-AVOID = re.compile(r'Do not use any of the forbidden words ((?:"[A-Za-z]+"(?:, )?)+)\.')
+AVOID = re.compile(
+    r"(?:Do not use any of the forbidden words|Do not include the words|Avoid using the forbidden words|"
+    r'Make sure none of these words appear:) ((?:"[A-Za-z]+"(?:, )?)+)\.'
+)
 LETTER = re.compile(r'Ensure the letter "([A-Za-z])" appears (at least|less than) (\d+) times\.')
 
 
 def rules(prompt, answer):
     result = {}
     words = Counter(re.findall(r"\b\w+\b", answer.casefold()))
+    for m in ONCE.finditer(prompt):
+        result["if.word_count.v1"] = (
+            result.get("if.word_count.v1", True) and words[m[1].casefold()] >= 1
+        )
     for m in FREQ.finditer(prompt):
         term, rel, n = m.groups()
         result["if.word_count.v1"] = result.get("if.word_count.v1", True) and (

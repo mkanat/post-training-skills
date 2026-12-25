@@ -5,6 +5,10 @@ behaviors would they teach? How much of the training distribution is affected?
 An intact record can still teach the wrong answer. A correct answer can still
 teach a false derivation.
 
+Start with the [project workflow](automatic-review.md). It runs the scanner,
+prepares forms and aggregates decisions. The commands below expose individual
+steps for custom readers, external reference checks and investigations.
+
 1. [Freeze the population](#freeze-the-population)
 2. [Scan every record](#scan-every-record)
 3. [Verify applicable targets independently](#verify-applicable-targets-independently)

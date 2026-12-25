@@ -240,6 +240,18 @@ class OracleTest(unittest.TestCase):
         )
 
     def test_whole_word_and_patterns(self):
+        once = 'Use the word "check" at least once.'
+        self.assertFalse(if_patterns.rules(once, "Checklist")["if.word_count.v1"])
+        self.assertTrue(if_patterns.rules(once, "Check here.")["if.word_count.v1"])
+        self.assertFalse(
+            if_patterns.rules('Be sure to mention "cat".', "[cat_food]")["if.include.v1"]
+        )
+        for template in (
+            "Do not include the words",
+            "Avoid using the forbidden words",
+            "Make sure none of these words appear:",
+        ):
+            self.assertFalse(if_patterns.rules(f'{template} "cat".', "A cat.")["if.exclude.v1"])
         q = 'Use the word "door" at least 2 times.'
         self.assertFalse(if_patterns.rules(q, "Door. Outdoor.")["if.word_count.v1"])
         self.assertTrue(if_patterns.rules(q, "Door. DOOR!")["if.word_count.v1"])
@@ -372,6 +384,42 @@ class OracleTest(unittest.TestCase):
     os.getenv("SFT_V5_BUNDLE"), "opt in with a trusted local SFT_V5_BUNDLE and ARO environment"
 )
 class PackedFixtureTest(unittest.TestCase):
+    def test_repair_replay_with_local_generator_and_parallel_tools(self):
+        from collections import Counter
+
+        from aro.data import chat_format as wire
+        from aro.data.posttrain_tasks import make_compositional_chat
+        from aro_v5.decode import export_turn
+        from check_aro_repairs import conversation, regenerated
+
+        tool = wire.ToolDeclaration("count", "Count", {"type": "object"})
+        calls = tuple(wire.ToolCall(str(i), "count", {"n": i}) for i in range(2))
+        responses = tuple(wire.ToolResponse(str(i), "count", {"answer": i}) for i in range(2))
+        conv = wire.ChatConversation(
+            (
+                wire.ChatTurn("system", tools=(tool,)),
+                wire.ChatTurn("user", "Count both"),
+                wire.ChatTurn("assistant", tool_calls=calls),
+                wire.ChatTurn("tool", tool_responses=responses),
+                wire.ChatTurn("assistant", "Zero and one", think="Read both results"),
+            )
+        )
+        self.assertEqual(conversation([m for t in conv.turns for m in export_turn(t)]), conv)
+        short = wire.ChatConversation(conv.turns[:3], call_only=True)
+        self.assertEqual(conversation([m for t in short.turns for m in export_turn(t)]), short)
+        task = make_compositional_chat(1036227)
+        if task.reference_conversation is None:
+            self.fail("missing reference")
+        row = {
+            "source": "local_chat",
+            "id": task.task_id,
+            "messages": [m for t in task.reference_conversation.turns for m in export_turn(t)],
+        }
+        counts = Counter()
+        self.assertEqual(regenerated(row, counts), "unchanged")
+        self.assertEqual(counts["chat_full_rewrites"], 1)
+        self.assertEqual(regenerated({**row, "messages": []}, counts), "regenerated")
+
     def test_first_action_split_trace(self):
         from aro.data.chat_format import ChatConversation, render_training_record
         from aro.data.posttrain_tasks import (

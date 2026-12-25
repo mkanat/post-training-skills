@@ -20,9 +20,12 @@ Check what the model actually learns from each demonstration. For example, does
 the training code accidentally ignore the end of every answer because padding
 and end-of-turn tokens share an ID?
 
-[Audit a training corpus](skills/sft-review/references/corpus-audit.md) with the
-bundled local Python tool. Check demonstrations against independent references
-and draw a reproducible sample for semantic review.
+Run `$sft-review` in your project. The agent
+[finds and checks local data](skills/sft-review/references/automatic-review.md),
+adapts to your loader and
+[reviews a reproducible sample](skills/sft-review/references/corpus-audit.md)
+including examples that passed the automated checks. No data preparation is
+required when the agent can read the inputs.
 
 [Read the SFT failure guide](skills/sft-review/references/sft-failure-report.md)
 

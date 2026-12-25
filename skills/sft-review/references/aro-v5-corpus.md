@@ -185,3 +185,42 @@ The repository tests use synthetic records. From the skills checkout, run
 `SFT_V5_BUNDLE` to the trusted local root and use the ARO interpreter for the
 same command to exercise a generated fixture with production packing, reading,
 tool turns, arithmetic and a deliberately corrupted mask.
+
+## Verify a repair against a frozen audit
+
+For the automatic workflow, run
+`python3 -B -E "$SKILL/scripts/audit_project.py" "$DATA" --project-reader "$PWD"`
+from the trusted checkout. The supplied project reader imports the local
+training code. Check that checkout and its environment before using it. Point
+`RUN` at the printed private directory. It contains the normal `reviews/` and
+`REPORT.md`, with the original adapter outputs in `$RUN/packed`. The adapter
+retains decoded views when review copies are enabled.
+
+If the checkout defines `aro.data.posttrain_quality.sft_rejection` and
+`tools.modal_build_posttrain.passes_v5_firewall_and_holdout`, use
+[check_aro_repairs.py](../scripts/check_aro_repairs.py) to test proposed rules
+offline. After reviewing the examples, run the following from the trusted
+checkout. This step needs the builder's dependencies in the project environment.
+
+```sh
+PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -B \
+  "$SKILL/scripts/check_aro_repairs.py" "$RUN/packed" \
+  --reviews "$RUN/reviews/sample.jsonl" "$RUN/reviews/targeted.jsonl" \
+  > "$RUN/repair-replay.json"
+```
+
+For a standalone adapter run, pass its output directory directly and supply the
+corresponding reviewed ledgers. The script verifies the frozen scan, ledger
+identities, overlap witnesses and decoded bytes. It checks rejections for
+imported examples, compares the held-out witnesses, regenerates the affected
+local families by seed and measures current word and fact coverage.
+`--mode reviewed` limits replay to reviewed or matched training examples.
+`--mode generators` restricts the checks to local generation. Keep the default
+full run for release decisions.
+
+Inspect `missed`, `unresolved_failures`, per-source counts and control
+decisions. A new reference can change the split route. Inspect rerouted
+contracts separately. A changed answer still needs review. Exclusion counts are
+estimates against the old roster before source replenishment, packing and
+scheduling. This comparison cannot certify a fresh build. Audit that build
+independently with its own receipt and a fresh draw.

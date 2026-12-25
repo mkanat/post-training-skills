@@ -3,5 +3,6 @@ interface:
   short_description:
     "Audit and repair SFT corpora, training pipelines and evals"
   default_prompt:
-    "Use $sft-review to review and repair this SFT pipeline, including
-    demonstration quality, evaluation and regression tests."
+    "Use $sft-review to audit this project. Find its SFT data, review training
+    examples and check the training and evaluation code. Report evidence and
+    remaining gaps."
