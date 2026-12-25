@@ -116,8 +116,15 @@ mapping. Novel tasks may be held out by design.
 
 For a repair, verify the problem, add the missing controls or training contrasts
 in the project's own pipeline, and run a new private review. Compare the
-original and repaired artifacts and keep both. If the only question left
-requires new training, name that experiment and its cost separately.
+original and repaired artifacts and keep both. Check for gaps that appear only
+at a later checkpoint or on a different compatible dev panel. For each distinct
+run and protocol, copy the verified plan privately. Keep its roster, parent,
+candidates and held-out inputs fixed. Bind `train` to the proposed examples and
+remove `updates`, `schedule`, the old `prior` and obsolete options. Adjust the
+expected pair count. Rerun the ordinary review with that plan and check every
+role in `coverage_summary`. This tests coverage of prior failures. Only the
+original training inputs can establish historical exposure. If the only question
+left requires new training, name that experiment and its cost separately.
 
 ## Resolve gaps locally first
 

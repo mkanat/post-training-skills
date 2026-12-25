@@ -144,6 +144,9 @@ enough in both directions to establish cause and impact.
   the actual packed output. Verify the label direction, isolation, shortcut
   rates and counts through the production reader. Version changed data and
   panels. Retain the original results and run the repaired comparison again.
+  Check the proposed pairs against failures at every available compatible dev
+  checkpoint, including earlier runs. A parent alone can miss an error that
+  appears after training. Keep each run's actual training history separate.
 - Rerun the reproducer, a neighboring valid case and relevant integration
   suites. Check the result through a real caller. Use Section 12.3 to identify
   invalid descendants and the earliest clean restart point. Distinguish verified

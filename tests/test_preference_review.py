@@ -697,6 +697,58 @@ class AutomaticReviewTest(unittest.TestCase):
         )
         self.assertIn("without shared task labels", " ".join(cp["checks"]))
 
+    def test_candidate_only_gap_survives_parent_coverage_and_closes_on_repair(self):
+        self.write(
+            "roster.jsonl",
+            dict(
+                id="q",
+                group_id="q",
+                panel="d",
+                family="notice",
+                chosen_tokens=1,
+                rejected_tokens=2,
+                chosen="A\nB",
+                rejected="A\nB\nB",
+            ),
+        )
+        self.write(
+            "parent.jsonl", result("q", "initial", generated_text="A", passed=False)
+        )
+        self.write(
+            "candidate.jsonl",
+            result("q", "final", generated_text="A unrelated prose", passed=False),
+        )
+        train = dict(
+            id="p",
+            family="notice",
+            prompt="write",
+            chosen="First\nSecond",
+            rejected="First",
+        )
+        self.write("train.jsonl", train)
+        stages = self.run_skill()
+        before = stages["compare"]
+        summaries = before["coverage_summary"]
+        self.assertEqual(summaries["parent"]["missing"], 0)
+        self.assertEqual(summaries["candidate_1"]["missing"], 1)
+        self.assertIn("Candidate 1 in notice", " ".join(before["checks"]))
+        self.assertIn("adding text to the first line", " ".join(before["checks"]))
+        self.write(
+            "train.jsonl",
+            train,
+            dict(
+                id="p2",
+                family="notice",
+                prompt="new",
+                chosen="Left\nRight",
+                rejected="Left extra",
+            ),
+        )
+        after = self.run_skill()["compare"]
+        self.assertEqual(after["inputs"], before["inputs"])
+        self.assertEqual(after["coverage_summary"]["candidate_1"]["missing"], 0)
+        self.assertEqual(after["coverage_summary"]["parent"], summaries["parent"])
+
     def test_no_matching_training_slice_surfaces_without_guessing_role_alignment(self):
         self.write("train.jsonl", pair() | dict(family="known"))
         self.write(
