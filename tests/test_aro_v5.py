@@ -22,6 +22,20 @@ from aro_v5 import bundle, evidence, if_patterns, oracles, overlap, patterns  # 
 
 
 class BundleTest(unittest.TestCase):
+    def test_test_counts_must_match_the_actual_roster(self):
+        counts = {"s": 3}
+        tokens = {"s": 17}
+        self.assertEqual(bundle.test_coverage({}, counts, tokens), {})
+        entry = {"tested_rows": 3, "accepted": 3, "tested_scored_tokens": 17, "scored_tokens": 17}
+        receipt = {"quarantine": {"s": entry}}
+        self.assertEqual(bundle.test_coverage(receipt, counts, tokens)["s"]["rows"], 3)
+        for bad_counts, bad_tokens in (({"s": 2}, tokens), (counts, {"s": 18})):
+            with self.assertRaisesRegex(ValueError, "test coverage"):
+                bundle.test_coverage(receipt, bad_counts, bad_tokens)
+        del entry["tested_rows"]
+        with self.assertRaisesRegex(ValueError, "test coverage"):
+            bundle.test_coverage(receipt, counts, tokens)
+
     def test_schedule_is_a_prefix(self):
         meta = [
             {
@@ -294,6 +308,23 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(list(patterns.counts_shape([True, {"num": [12, 34]}, 1.5])), [12, 34, 1.5])
         self.assertEqual(len(patterns.BOUNDARY.findall("A is true. B is here? C is away. Now.")), 3)
 
+    def test_instruction_context(self):
+        def issues(prompt, answer):
+            return set(patterns.instruction_context(prompt, answer))
+
+        self.assertEqual(
+            issues("For spring opening", "Prepare in December."), {"if.season_conflict"}
+        )
+        self.assertEqual(issues("For midsummer", "Check oven spring."), set())
+        self.assertEqual(issues("For midwinter", "Plan for winter."), set())
+        self.assertEqual(
+            issues("Setup", "Polishing tarnished frets with fine masking tape."),
+            {"if.tape_as_polish"},
+        )
+        prompt = 'Paragraph 2 must start with the word "Notably".'
+        self.assertEqual(issues(prompt, "One.\n\nNotably two."), {"if.missing_opener_comma"})
+        self.assertEqual(issues(prompt, "One.\n\nNotably, two."), set())
+
     def test_code_is_inert(self):
         q = (
             "Write a Python function "
@@ -419,6 +450,21 @@ class PackedFixtureTest(unittest.TestCase):
         self.assertEqual(regenerated(row, counts), "unchanged")
         self.assertEqual(counts["chat_full_rewrites"], 1)
         self.assertEqual(regenerated({**row, "messages": []}, counts), "regenerated")
+
+    def test_failed_python_call_is_visible_even_after_recovery(self):
+        from aro.data.posttrain_tasks import make_python_tool_task
+        from aro_v5.decode import export_turn
+
+        for debug in (True, False):
+            task = make_python_tool_task(7, include_debug_turn=debug)
+            if task.reference_conversation is None:
+                self.fail("missing reference")
+            messages = [m for t in task.reference_conversation.turns for m in export_turn(t)]
+            checks, candidates = evidence.assess(
+                {"source": "local_python_tool", "domain": "tools", "messages": messages}
+            )
+            self.assertTrue(checks["tool.answer.v1"])
+            self.assertEqual("tool.failed_action" in candidates, debug)
 
     def test_first_action_split_trace(self):
         from aro.data.chat_format import ChatConversation, render_training_record

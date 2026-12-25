@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
 import unicodedata
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -226,6 +228,54 @@ def _observe_tools(message, pending, seen, declarations, view):
         seen.add(call_id)
 
 
+_ECHO = re.compile(
+    r"\b(?:copy|repeat|reproduce|echo(?:ing)?|quote)\b[^.!?\n]{0,70}"
+    r"\b(?:verbatim|identically|exactly|as is|word for word)\b"
+    r"|\b(?:copy|repeat|echo) (?:the |my )?(?:following |entire )?(?:prompt|text|request|passage)\b",
+    re.IGNORECASE,
+)
+_PYTHON = re.compile(r"\x60{3}(?:py|python3?)[ \t]*\r?\n(.+)\x60{3}", re.IGNORECASE | re.DOTALL)
+_DIVISION = re.compile(
+    r"([+-]?\d{1,32})\s*[/÷]\s*([+-]?\d{1,32})\s*=\s*([+-]?\d{1,32}\.\d{1,32})\.?"
+)
+
+
+def _inspect_answer(user, answer, flags):
+    """These are review leads. Extractive tasks and exported variables can be intentional."""
+    text = answer.strip()
+    if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
+        flags.add("prompt_contains_answer")
+    if len(text) > 32_768 or text.count(chr(96) * 3) != 2:
+        return
+    block = _PYTHON.fullmatch(text)
+    if block is None:
+        return
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            body = ast.parse(block[1]).body
+    except (ValueError, SyntaxError, RecursionError, OverflowError):
+        flags.add("python_parse_error")
+        return
+    definitions = [
+        n.name for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    if len(definitions) != len(set(definitions)):
+        flags.add("python_redefined_name")
+    if definitions and isinstance(body[-1], (ast.Assign, ast.AnnAssign)):
+        flags.add("python_trailing_assignment")
+
+
+def _failed_result(text):
+    try:
+        result = parse(text)
+    except InvalidRow:
+        return False
+    return isinstance(result, dict) and (
+        result.get("ok") is False or result.get("success") is False
+    )
+
+
 # A narrow diagnostic for complete simple integer equalities in a derivation.
 # No evaluation of expressions, templates, Python snippets or arbitrary regexes.
 _EQUATION = re.compile(
@@ -239,6 +289,11 @@ def _inspect_text(text: str, flags: set[str]) -> None:
         line = line.strip()
         if len(line) >= 8:
             lines[line] += 1
+        division = _DIVISION.fullmatch(line)
+        if division:
+            a, b, c = division.groups()
+            if not int(b) or int(a) != int(b) * Fraction(c):
+                flags.add("inexact_decimal_equality")
         match = _EQUATION.fullmatch(line)
         if match:
             a, op, b, c = match.groups()
@@ -301,6 +356,8 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
     prefix = hashlib.sha256(canonical(row.get("tools")))
     folded = prefix.copy()
     seen, pending, declarations = set(), {}, {}
+    last_user = ""
+    supervised_call = False
     if row.get("tools") is not None:
         _declare(row["tools"], declarations, view.flags)
     for i, message in enumerate(messages):
@@ -309,6 +366,10 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
         role = message.get("role")
         if role not in ("system", "developer", "user", "assistant", "tool"):
             raise InvalidRow("unsupported_role")
+        call_id = message.get("tool_call_id")
+        supervised_result = (
+            role == "tool" and supervised_call and isinstance(call_id, str) and call_id in pending
+        )
         _observe_tools(message, pending, seen, declarations, view)
         text = message.get("content")
         if text is None and message.get("tool_calls"):
@@ -317,7 +378,10 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
             raise InvalidRow("unsupported_content")
         if "\ufffd" in text:
             view.flags.add("replacement_character")
+        if supervised_result and _failed_result(text):
+            view.flags.add("supervised_tool_failure")
         if role == "user":
+            last_user = text
             if not text.strip():
                 view.flags.add("empty_user")
             else:
@@ -326,7 +390,10 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
         weight = visible.pop("weight", 1)
         if type(weight) is not int or weight not in (0, 1):
             raise InvalidRow("unsupported_message_weight")
+        if role == "assistant":
+            supervised_call = bool(weight and message.get("tool_calls"))
         if role == "assistant" and (heldout or weight):
+            _inspect_answer(last_user, text, view.flags)
             if not i:
                 view.flags.add("no_context")
             if not text.strip() and not message.get("tool_calls"):

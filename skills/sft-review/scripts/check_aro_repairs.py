@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay current ARO admission rules and local generators against a frozen v5 audit."""
+"""Replay current ARO admission rules and local generators against a frozen packed audit."""
 
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ from typing import Any
 
 import audit_corpus
 from aro.data import chat_format as wire
-from aro.data import posttrain_quality
+from aro.data import posttrain_quality, posttrain_sources
 from aro.data import posttrain_tasks as tasks
+from aro_v5 import if_patterns, patterns
 from aro_v5.bundle import load, require, rows, sha
 from aro_v5.decode import export_turn
 from aro_v5.if_patterns import rules
@@ -75,6 +76,8 @@ def regenerated(row, counts):
         if conv is None:
             raise ValueError("missing instruction reference")
         prompt, answer = (m.content for m in conv.turns)
+        issues = list(patterns.instruction_context(prompt, answer))
+        require(not issues, f"regenerated instruction context {name} {issues}")
         verified = rules(prompt, answer)
         require(all(verified.values()), f"failed independent instruction check {name}")
         counts.update(verified.keys())
@@ -118,7 +121,8 @@ def regenerated(row, counts):
     )
 
 
-def replay(run: Path, ledgers, mode):
+def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
+    """Measure admissions on frozen rows. A retired source takes precedence over its old reasons."""
     from tools import modal_build_posttrain
 
     result = load(run / "result.json")
@@ -138,7 +142,47 @@ def replay(run: Path, ledgers, mode):
         if "wire_witnesses.jsonl" in result["artifacts"]
         else set()
     )
-    modules: list[Any] = [wire, tasks, posttrain_quality, modal_build_posttrain]
+    modules: list[Any] = [
+        wire,
+        tasks,
+        posttrain_quality,
+        posttrain_sources,
+        modal_build_posttrain,
+        patterns,
+        if_patterns,
+    ]
+    active = None
+    config_sha = None
+    if data_config is not None:
+        from aro.train import posttrain_config
+
+        modules.append(posttrain_config)
+        cfg = posttrain_config.load_data_config(data_config)
+        config_sha = cfg.canonical_sha256()
+        if require_clean:
+            verified_path = run / "verified.json"
+            require(
+                sha(verified_path) == result["artifacts"]["verified.json"]["sha256"],
+                "changed verification results",
+            )
+            verified = load(verified_path)
+            require(verified.get("data_config_sha256") == config_sha, "different data recipe")
+            if getattr(cfg, "require_tested_imported_code", False):
+                coverage = verified.get("reported_test_coverage", {})
+                required = {
+                    s for s, weight in cfg.hf_source_shares.get("code", {}).items() if weight
+                }
+                require(
+                    all(coverage.get(s, {}).get("rows", 0) > 0 for s in required),
+                    "missing imported code test counts",
+                )
+        active = {
+            name
+            for group in cfg.hf_source_shares.values()
+            for name, share in group.items()
+            if share > 0
+        }
+    changed = Counter()
     local = Counter()
     present = Counter()
     exclusions = defaultdict(Counter)
@@ -157,20 +201,30 @@ def replay(run: Path, ledgers, mode):
             source = row["source"]
             present[source] += 1
             outcome = None
-            if source.startswith("local_"):
+            is_local = source.startswith("local_")
+            if is_local:
                 outcome = regenerated(row, local)
-            elif mode != "generators":
+                if outcome == "regenerated":
+                    changed[source] += 1
+                if source == "local_python_tool":
+                    local[source] += 1
+                    outcome = posttrain_quality.sft_rejection(source, conversation(row["messages"]))
+            if mode != "generators" and (not is_local or ref in wanted):
                 conv = conversation(row["messages"])
-                outcome = posttrain_quality.sft_rejection(source, conv)
+                if not is_local:
+                    if active is not None and source not in active:
+                        outcome = "source_disabled"
+                    else:
+                        outcome = posttrain_quality.sft_rejection(source, conv)
                 if not modal_build_posttrain.passes_v5_firewall_and_holdout(conv, None):
                     outcome = "holdout"
                 if ref in wanted:
                     seen.add(ref)
                     if outcome != "holdout":
                         missed.append(ref)
-                if outcome:
-                    exclusions[source][outcome] += 1
-                    exposure[source][outcome] += row["scored_tokens"]
+            if outcome not in (None, "unchanged", "regenerated"):
+                exclusions[source][outcome] += 1
+                exposure[source][outcome] += row["scored_tokens"]
             if ref in reviews and (mode != "generators" or source.startswith("local_")):
                 decision = reviews[ref]
                 item = {
@@ -196,6 +250,9 @@ def replay(run: Path, ledgers, mode):
     return {
         "audit_id": report["audit_id"],
         "mode": mode,
+        "data_config_sha256": config_sha,
+        "data_config_file_sha256": sha(data_config) if data_config is not None else None,
+        "regenerated_rows": changed,
         "ledger_sha256": digests,
         "script_sha256": sha(Path(__file__)),
         "modules": {m.__name__: sha(Path(m.__file__)) for m in modules},
@@ -219,10 +276,26 @@ def main():
     cli.add_argument("run", type=Path, help="original audit directory")
     cli.add_argument("--reviews", type=Path, nargs="+", default=[])
     cli.add_argument("--mode", choices=("full", "generators", "reviewed"), default="full")
+    cli.add_argument(
+        "--data-config", type=Path, help="check the imported source roster against this data recipe"
+    )
+    cli.add_argument(
+        "--require-clean",
+        action="store_true",
+        help="fail on exclusions or changed references in a fresh build",
+    )
     args = cli.parse_args()
-    result = replay(args.run, args.reviews, args.mode)
+    if args.require_clean and args.mode != "full":
+        cli.error("--require-clean needs a full population replay")
+    try:
+        result = replay(
+            args.run, args.reviews, args.mode, args.data_config, require_clean=args.require_clean
+        )
+    except (OSError, KeyError, ValueError) as exc:
+        cli.error(str(exc))
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 1 if result["missed"] or result["unresolved_failures"] else 0
+    dirty = args.require_clean and (result["excluded"] or result["regenerated_rows"])
+    return 1 if dirty or result["missed"] or result["unresolved_failures"] else 0
 
 
 if __name__ == "__main__":

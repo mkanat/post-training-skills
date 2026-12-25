@@ -238,6 +238,52 @@ class AuditTest(unittest.TestCase):
         self.assertIn("inconsistent_equation", issues["1:6"])
         self.assertIn("multiple_targets", issues["1:6"])
 
+    def test_review_leads_respect_supervision_and_verbatim_requests(self):
+        answer = "The new timetable includes the northbound departures. " * 4
+        user = {"role": "user", "content": "Please summarize. " + answer[:100]}
+        target = {"role": "assistant", "content": answer}
+        call = {
+            "role": "assistant",
+            "tool_calls": [{"id": "a", "name": "lookup", "arguments": {}}],
+        }
+        result = {"role": "tool", "tool_call_id": "a", "content": '{"ok":false}'}
+        final = {"role": "assistant", "content": "No result"}
+        fence = chr(96) * 3
+        code = f"{fence}python\ndef f(x): return x\nx = 1\n{fence}"
+        self.write(
+            "train",
+            [
+                {"messages": [user, target]},
+                {"messages": [user, dict(target, weight=0), user, final]},
+                {"messages": [dict(user, content="Copy this verbatim. " + answer), target]},
+                {"messages": [user, call, result, final]},
+                {"messages": [user, dict(call, weight=0), result, final]},
+                {"messages": [user, call, dict(result, content='{"ok":true}'), final]},
+                {"prompt": "Write f.", "completion": code},
+                {"prompt": "Compute.", "completion": "360 / 35 = 10.286\n1 / 4 = 0.25"},
+                {"prompt": "Compute again.", "completion": "1 / 4 = 0.25"},
+                {"prompt": "Write g.", "completion": code.replace("x = 1", "def f(y): return y")},
+                {"prompt": "Write h.", "completion": code.replace("x = 1", "def (")},
+                {
+                    "prompt": "Begin by echoing the exact prompt below verbatim. " + answer,
+                    "completion": answer,
+                },
+            ],
+        )
+        self.scan()
+        issues = self.findings()
+        for issue, lines in (
+            ("prompt_contains_answer", [1]),
+            ("supervised_tool_failure", [4]),
+            ("python_trailing_assignment", [7]),
+            ("inexact_decimal_equality", [8]),
+            ("python_redefined_name", [10]),
+            ("python_parse_error", [11]),
+        ):
+            self.assertEqual(
+                {k for k, v in issues.items() if issue in v}, {f"1:{n}" for n in lines}
+            )
+
     def test_declared_tools_and_argument_diagnostics(self):
         def user(i):
             return {"role": "user", "content": f"Check item {i}"}

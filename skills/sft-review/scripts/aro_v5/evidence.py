@@ -85,6 +85,8 @@ def assess(r):
         for i in range(2, len(ms) - 1, 2):
             [call] = ms[i]["tool_calls"]
             observed = json.loads(ms[i + 1]["content"])
+            if observed.get("ok") is False and "tool.failed_action" not in candidates:
+                candidates.append("tool.failed_action")
             try:
                 ast.parse(call["arguments"]["code"])
                 ok = not (observed.get("error") or "").startswith("SyntaxError")

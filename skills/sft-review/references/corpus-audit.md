@@ -134,6 +134,12 @@ corpus they describe.
   or `heldout`), `lines` and `sha256`. Hash decompressed bytes including line
   endings. Keep the path mapping privately. An initial scan cannot discover a
   file missing from the supplied roster by itself.
+- The scanner checks each supervised turn for an answer copied into the
+  preceding user message, explicit failure results on matched tool calls,
+  standalone inexact decimal equalities and problems in single Python fences.
+  Review these leads in context. Extraction, error recovery, requested rounding
+  and module exports can be valid. The Python check parses at most 32,768
+  characters with the local interpreter and never executes a demonstration.
 - `findings.jsonl` lists affected lines with reason codes and one witness per
   match when available. `2:17` means the second input file, line 17, both
   one-based. Count each affected row once per issue. The same row can have

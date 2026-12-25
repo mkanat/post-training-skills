@@ -35,12 +35,53 @@ def counts_shape(value):
         yield value
 
 
+def instruction_context(prompt, answer):
+    """Spot recurring mismatches in generated advice without consulting the generator."""
+    if re.search(
+        r"\b(?:spring opening|midsummer|early summer|late summer|late spring)\b",
+        prompt,
+        re.IGNORECASE,
+    ) and re.search(r"\b(?:winter|midwinter|December)\b", answer, re.IGNORECASE):
+        yield "if.season_conflict"
+    if re.search(
+        r"\bpolishing tarnished frets with (?:fine )?masking tape\b", answer, re.IGNORECASE
+    ):
+        yield "if.tape_as_polish"
+    requested = re.search(r'Paragraph (\d{1,2}) must start with the word "(\w+)"', prompt)
+    if requested and requested[2].casefold() in {
+        "notably",
+        "practically",
+        "additionally",
+        "importantly",
+        "furthermore",
+        "also",
+        "specifically",
+        "first",
+        "beforehand",
+        "clearly",
+        "finally",
+        "meanwhile",
+        "overall",
+        "ultimately",
+        "next",
+        "second",
+        "regularly",
+        "consistently",
+    }:
+        parts = re.split(r"\n\s*\n", answer)
+        index = int(requested[1]) - 1
+        if 0 <= index < len(parts) and parts[index].startswith(requested[2] + " "):
+            yield "if.missing_opener_comma"
+
+
 def probes(r):
     s = r["source"]
     m = r["messages"]
     q = next(x["content"] for x in m if x["role"] == "user")
     a = m[-1]["content"]
     system = m[0]["content"] if m[0]["role"] == "system" else ""
+    if s == "local_if":
+        yield from instruction_context(q, a)
     if s == "smoltalk2_summarize":
         if len(m) != 3:
             return

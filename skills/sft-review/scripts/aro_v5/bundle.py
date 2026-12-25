@@ -90,6 +90,24 @@ class Bundle:
         )
 
 
+def test_coverage(receipt, source_rows, source_tokens):
+    """An execution claim must agree with packed rows and tokens, including the unscheduled tail."""
+    verified = {}
+    for name, entry in receipt.get("quarantine", {}).items():
+        if "tested_rows" not in entry and "tested_scored_tokens" not in entry:
+            continue
+        n, tokens = entry.get("tested_rows"), entry.get("tested_scored_tokens")
+        require(
+            type(n) is int
+            and n == entry.get("accepted") == source_rows.get(name, 0)
+            and type(tokens) is int
+            and tokens == entry.get("scored_tokens") == source_tokens.get(name, 0),
+            f"code test coverage disagrees with packed rows or tokens for {name}",
+        )
+        verified[name] = {"rows": n, "scored_tokens": tokens}
+    return verified
+
+
 def reconcile(meta, manifest, receipt):
     """Compare the scheduled prefix at every update, including the final full update."""
     b = manifest["buckets"]["2048"]
@@ -141,6 +159,7 @@ def reconcile(meta, manifest, receipt):
     )
     return {
         "source_rows": source_rows,
+        "reported_test_coverage": test_coverage(receipt, source_rows, source),
         "scheduled_windows": prefix,
         "scheduled_records": scheduled,
         "scheduled_scored": sum(updates),
@@ -234,6 +253,8 @@ def verify(bundle):
     return dict(
         build_id=manifest["build_id"],
         manifest=manifest_sha,
+        data_config_sha256=receipt.get("data_config_sha256"),
+        sft_build_policy=receipt.get("sft_build_policy"),
         exclusion_fingerprints=len(fps),
         tokenizer_entries=len(lengths),
         public_rows=suites,

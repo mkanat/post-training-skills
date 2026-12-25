@@ -1,10 +1,10 @@
 # Audit a packed ARO v5 corpus
 
 Use [audit_aro_v5.py](../scripts/audit_aro_v5.py) for a published, single-bucket
-ARO v5 SFT build at length 2048. It uses the project's reader offline. For other
-formats, follow the [general procedure](corpus-audit.md) and replace the
-format-specific pieces. This adapter never starts a training run or calls a tool
-from a demonstration.
+ARO SFT build using the v5 wire format at length 2048, including the v6 and v7
+data recipes. It uses the project's reader offline. For other formats, follow
+the [general procedure](corpus-audit.md) and replace the format-specific pieces.
+This adapter never starts a training run or calls a tool from a demonstration.
 
 ## Inputs and environment
 
@@ -217,6 +217,19 @@ local families by seed and measures current word and fact coverage.
 `--mode reviewed` limits replay to reviewed or matched training examples.
 `--mode generators` restricts the checks to local generation. Keep the default
 full run for release decisions.
+
+Pass `--data-config PATH` for the proposed data recipe when the source mix
+changes. The replay reports retired imports separately and checks intermediate
+Python tool failures. The independent scan also flags incompatible seasons,
+incorrect fret care and missing punctuation after requested paragraph openers.
+For a newly built corpus run the full replay with `--require-clean` and the
+actual data config. It fails on any exclusion or generator mismatch. Keep this
+separate from the historical replay where changes are expected. Unit tests and
+upstream ratings are absent from packed examples. The adapter reconciles any
+reported test counts with actual packed rows and scored tokens in
+`verified.json`. An empty `reported_test_coverage` means the receipt lacks these
+counts. Confirm the recipe and revisions and verify that the producer actually
+ran the tests.
 
 Inspect `missed`, `unresolved_failures`, per-source counts and control
 decisions. A new reference can change the split route. Inspect rerouted
