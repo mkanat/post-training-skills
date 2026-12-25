@@ -1,7 +1,5 @@
 # Post-Training Skills for LLM Developers
 
-[![skills.sh](https://skills.sh/b/mkanat/post-training-skills)](https://skills.sh/mkanat/post-training-skills)
-
 **Find and fix bugs that falling loss or rising reward can hide.**
 
 These three skills help your coding agent review and repair large language model
