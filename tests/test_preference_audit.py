@@ -653,6 +653,36 @@ class AuditTest(unittest.TestCase):
         self.assertLess(invalid["loss_minus_lower_bound"]["min"], 0)
         self.cli("updates", self.write("log", row), *opts[:2], error="beta")
 
+    def test_scheduled_tokens_by_step_not_just_total(self):
+        log = self.write(
+            "log",
+            dict(step=1, stepped=True, pair_count=2, scored_tokens=10),
+            dict(step=2, stepped=False, skipped_reason="overflow"),
+            dict(step=3, stepped=True, pair_count=1, scored_tokens=2),
+        )
+        a = dict(id="a", source="math", chosen_tokens=1, rejected_tokens=1)
+        b = dict(id="b", source="code", chosen_tokens=2, rejected_tokens=6)
+
+        def check(*rows, error=None):
+            return self.cli(
+                "updates", log, "--schedule", self.write("order", *rows), error=error
+            )
+
+        r = check(a, b, a | dict(step=3))["schedule"]
+        self.assertEqual(
+            r,
+            dict(
+                steps_checked=2,
+                distinct_ids=2,
+                repeated_exposures=1,
+                exposures_by_source=dict(math=2, code=1),
+            ),
+        )
+        check(a, a, b, error="schedule lines 1-2")
+        check(a, b, error="runs out")
+        check(a, b, a, b, error="unused rows")
+        check(a, b, a | dict(step=2), error="schedule step mismatch")
+
     def test_updates_weight_and_skips(self):
         step = dict(step=1, stepped=True, loss=2, pair_count=3, scored_tokens=22)
         skip = dict(

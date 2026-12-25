@@ -154,7 +154,8 @@ per-update token increments against cumulative counters. Optional `--boundary`
 checks the final step and totals. Match its parent, final, input manifest and
 tokenizer identities to the other receipts. Set expected counts from the
 schedule. Cross-check scored exposure against actual masks, repeats and the
-cursor.
+cursor. For a verified sequential pass over each pair once, add
+`--schedule "$work/packed/pairs.jsonl"` to the portable `updates` command.
 
 For archived reports verify the effective decoder, grader and budgets yourself
 before assigning a common protocol. The adapter requires complete dev reports,

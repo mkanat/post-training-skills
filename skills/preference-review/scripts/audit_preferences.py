@@ -354,6 +354,43 @@ def pairs(args, load):
     return result, details
 
 
+def check_schedule(steps, rows):
+    """Compare the declared committed order with per-step scored-token totals."""
+    offset = 0
+    ids = Counter()
+    sources = Counter()
+    for step in steps:
+        i = step["step"]
+        n = step["pair_count"]
+        batch = rows[offset : offset + n]
+        if len(batch) != n:
+            raise ValueError(f"schedule runs out at step {i}")
+        tokens = 0
+        for row in batch:
+            if "step" in row and integer(row, "step") != i:
+                raise ValueError(f"schedule step mismatch at step {i}")
+            tokens += integer(row, "chosen_tokens", 1) + integer(
+                row, "rejected_tokens", 1
+            )
+            ids[text(row, "id")] += 1
+            sources[text(row, "source") if "source" in row else "(unknown)"] += 1
+        if "scored_tokens" not in step:
+            raise ValueError(f"--schedule needs scored_tokens at step {i}")
+        if tokens != step["scored_tokens"]:
+            raise ValueError(
+                f"scheduled tokens disagree at step {i}, schedule lines {offset + 1}-{offset + n}"
+            )
+        offset += n
+    if offset != len(rows):
+        raise ValueError(f"schedule has {len(rows) - offset} unused rows")
+    return {
+        "steps_checked": len(steps),
+        "distinct_ids": len(ids),
+        "repeated_exposures": len(rows) - len(ids),
+        "exposures_by_source": sources,
+    }
+
+
 def updates(args, load):
     check_objective(args)
     records = load(args.log, "updates")
@@ -443,6 +480,9 @@ def updates(args, load):
         "last_attempt": records[-1]["step"],
         "skipped": total["skipped"],
         "committed": dict(total),
+        "schedule": check_schedule(attempts, load(args.schedule, "schedule"))
+        if args.schedule
+        else None,
         "metrics": summary,
     }, {"committed": attempts}
 
@@ -488,6 +528,11 @@ def parser():
         "updates", parents=[common], help="Reconcile committed training exposure"
     )
     p.add_argument("log", type=Path)
+    p.add_argument(
+        "--schedule",
+        type=Path,
+        help="Pairs in expected committed order with both scored counts, including repeats",
+    )
     p.add_argument("--start", type=int, default=1)
     p.add_argument("--expected-steps", type=int, help="Including skipped attempts")
     p.add_argument("--expected-pairs", type=int, help="Across committed steps")
@@ -552,6 +597,7 @@ def main():
             "parent",
             "reference",
             "log",
+            "schedule",
         }
     }
     report = {

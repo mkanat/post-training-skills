@@ -214,9 +214,17 @@ positive value is expected when logits vary. Agreement cannot establish per-pair
 correctness.
 
 Reconcile exposure against independently scheduled IDs, repeats, filters, rank
-slices and saved cursors. A log with one average per batch cannot verify the row
-order, per-pair changes or gradient contribution. Request a fixed rescore or add
-a private panel trace at each saved boundary when needed.
+slices and saved cursors. For a trainer that scores both branches once, use
+`--schedule order.jsonl` to check the sum of their token counts at **each**
+committed step. Export the planned global order after sampling, sharding and
+filtering. Include each exposure, including repeats, and exclude skipped
+attempts. Supply `id`, `chosen_tokens` and `rejected_tokens`, optionally
+`source` and the attempt number `step`. Each committed log row needs
+`scored_tokens`. Use the original pairs file only if its order actually matches
+the intended schedule. Equal token totals can mask substitutions or swaps. A log
+with one average per batch cannot verify the row order, per-pair changes or
+gradient contribution. Request a fixed rescore or add a private panel trace at
+each saved boundary when needed.
 
 ## 5. Screen the parent, then compare checkpoints
 
