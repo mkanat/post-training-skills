@@ -161,6 +161,68 @@ class AutomaticReviewTest(unittest.TestCase):
                 (self.out / role / "report.json").read_bytes(),
             )
 
+    def test_prior_exposure_counts_pairs_once_and_scans_each_user_turn(self):
+        repeated = "UNIQUE_SECRET_72183 earlier"
+        multi = messages("context", repeated) + messages("answer", "later")
+        self.write(
+            "train.jsonl",
+            dict(
+                chosen=multi,
+                rejected=multi[:-1] + [dict(role="assistant", content="other")],
+            ),
+            pair("only-assistant"),
+        )
+        self.write("dev.jsonl", dict(prompt="Café  BAR", chosen="one", rejected="two"))
+        self.write(
+            "sft-train-0-of-2.jsonl.gz",
+            dict(
+                messages=messages("UNIQUE_SECRET_72183 question", "first")
+                + messages("ok", repeated)
+            ),
+        )
+        self.write(
+            "sft-train-1-of-2.jsonl.gz",
+            dict(user_turns=["later", repeated, "CAFE\u0301 bar"]),
+        )
+        state = self.run_skill("--scope", "pairs")["pairs"]
+        self.assertTrue(state["completed"])
+        data = self.data("pairs")["prior_overlap"]
+        self.assertEqual((data["rows"], data["user_turns"]), (2, 5))
+        self.assertEqual(data["train"], dict(pairs=2, exact_rows=1, folded_rows=1))
+        self.assertEqual(data["heldout"], dict(pairs=1, exact_rows=0, folded_rows=1))
+        self.assertEqual(
+            [
+                json.loads(s)
+                for s in (self.out / "pairs/prior_overlap.jsonl")
+                .read_text()
+                .splitlines()
+            ],
+            [
+                dict(split="train", line=1, prior_line=1, exact=True),
+                dict(split="heldout", line=1, prior_line=2, exact=False),
+            ],
+        )
+        summary = (self.out / "summary.md").read_text()
+        self.assertIn("1/2 training pairs share an exact turn", summary)
+        self.assertIn("Check development independence", summary)
+
+    def test_optional_prior_rejects_incomplete_prompts_without_losing_pairs(self):
+        self.write("train.jsonl", pair())
+        self.write("parent_prompts.csv", "instruction", "UNIQUE_SECRET_72183 question")
+        self.run_skill("--scope", "pairs")
+        self.assertEqual(self.data("pairs")["prior_overlap"]["train"]["exact_rows"], 1)
+        for header, body, error in [
+            ("question,input", "x,y", "full prompt renderer"),
+            ("question,prompt", "x,y", "conflicting aliases"),
+            ("messages", "[]", "unsupported prior"),
+            ("prompt", "  ", "nonempty prior"),
+        ]:
+            self.write("parent_prompts.csv", header, body)
+            state = self.run_skill("--scope", "pairs")["pairs"]
+            self.assertTrue(state["completed"])
+            self.assertIn(error, str(state["gaps"]))
+            self.assertNotIn("prior_overlap", self.data("pairs"))
+
     def test_private_history_is_discoverable_but_never_silently_reused(self):
         self.write("train.jsonl", pair())
         self.run_skill()
@@ -477,6 +539,259 @@ class AutomaticReviewTest(unittest.TestCase):
         self.assertFalse(r["compare"]["completed"])
         self.assertEqual(
             self.data("updates")["metrics"]["absolute_margin_error"]["max"], 0
+        )
+
+    def test_parent_alone_warns_about_unrepresented_early_endings_by_family(self):
+        rows = [
+            dict(
+                case_id=i,
+                panel_id="d",
+                group_id=i,
+                family="copy" if i < 3 else "other",
+                chosen_tokens=2,
+                rejected_tokens=3,
+                chosen="A\\nB",
+                rejected="A\\nB\\nB",
+            )
+            for i in range(6)
+        ]
+        self.write("roster.jsonl", *rows)
+        self.write(
+            "before.jsonl",
+            *[
+                result(
+                    i,
+                    "a",
+                    chosen_token_count=2,
+                    rejected_token_count=3,
+                    generated_text="A" if i < 3 else "different but correct",
+                    passed=i >= 3,
+                )
+                for i in range(6)
+            ],
+        )
+        r = self.run_skill("--scope", "compare")["compare"]
+        self.assertTrue(r["completed"])
+        message = " ".join(r["checks"])
+        self.assertIn("3 of 6 ranking wins", message)
+        self.assertIn("copy", message)
+        self.assertIn("3/3 ranking wins", message)
+        self.assertIn("0/3 successful generations", message)
+        self.assertIn("early endings", message)
+        cp = self.data("compare")["checkpoints"][0]
+        self.assertEqual(cp["slices"]["all"]["review_flags"]["unrepresented_prefix"], 3)
+        self.assertNotIn("review_flags", cp["slices"]["family/other"])
+        detail = [
+            json.loads(line)
+            for line in (self.out / "compare/findings.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual([r["roster_line"] for r in detail], [1, 2, 3])
+
+    def test_layout_flags_exclude_valid_answers_and_unfinished_turns(self):
+        probes = [
+            ("TAG ok", "ok", "suffix"),
+            ("a\nb", "a, b", "joined_lines"),
+            ("* first\n* second", "first; second", "missing_bullets"),
+            ("a\nb", "a\n\nb", "extra_blank_lines"),
+            ("a\n***\nb", "a\n\n***", "truncated_with_gaps"),
+            ("a\n***\nb", "a\nb", "omitted_interior_lines"),
+            ("a\n***\nb", "a see more", "continued_first_line"),
+            ("abc", "abc def", "extension"),
+        ]
+        self.write(
+            "roster.jsonl",
+            *[
+                dict(id=i, group_id=i, panel="d", chosen=gold, rejected="different")
+                for i, (gold, _, _) in enumerate(probes * 3)
+            ],
+        )
+        self.write(
+            "parent.jsonl",
+            *[
+                result(
+                    i,
+                    "a",
+                    generated_text=out,
+                    passed=len(probes) <= i < 2 * len(probes),
+                    valid_stop=i < 2 * len(probes),
+                )
+                for i, (_, out, _) in enumerate(probes * 3)
+            ],
+        )
+        r = self.run_skill("--scope", "compare")["compare"]
+        self.assertTrue(r["completed"])
+        flags = self.data("compare")["checkpoints"][0]["slices"]["all"]["review_flags"]
+        for _, _, pattern in probes:
+            self.assertEqual(flags["failed_" + pattern], 1)
+            self.assertEqual(flags["unrepresented_" + pattern], 1)
+        self.assertEqual(flags["failed_outside_pair"], len(probes))
+
+    def test_training_coverage_is_measured_within_each_family(self):
+        self.write(
+            "roster.jsonl",
+            *[
+                dict(
+                    case_id=i,
+                    panel_id="d",
+                    group_id=i,
+                    family="copy",
+                    chosen_tokens=2,
+                    rejected_tokens=3,
+                    chosen="Left\nRight",
+                    rejected="Left\nRight\nRight",
+                )
+                for i in (1, 2)
+            ],
+        )
+        self.write(
+            "parent.jsonl",
+            *[
+                result(
+                    i,
+                    "a",
+                    chosen_token_count=2,
+                    rejected_token_count=3,
+                    generated_text="Left",
+                    passed=False,
+                )
+                for i in (1, 2)
+            ],
+        )
+        train = [
+            dict(
+                id="p", family="copy", prompt="copy", chosen="A\nB", rejected="A\nB\nB"
+            ),
+            dict(id="q", family="other", prompt="write", chosen="C\nD", rejected="C"),
+        ]
+        self.write("train.jsonl", *train)
+        cp = self.run_skill()["compare"]
+        self.assertIn("0/1 supplied training rejections", " ".join(cp["checks"]))
+        self.assertEqual(
+            [(e["slice"], e["training_rejections"]) for e in cp["coverage"]],
+            [("all", 1), ("family/copy", 0)],
+        )
+        train.append(
+            dict(id="r", family="copy", prompt="copy more", chosen="E\nF", rejected="E")
+        )
+        self.write("train.jsonl", *train)
+        cp = self.run_skill()["compare"]
+        self.assertNotIn("supplied training rejections", " ".join(cp["checks"]))
+        self.assertEqual(cp["coverage"][-1]["training_rejections"], 1)
+
+    def test_no_matching_training_slice_surfaces_without_guessing_role_alignment(self):
+        self.write("train.jsonl", pair() | dict(family="known"))
+        self.write(
+            "roster.jsonl",
+            *[
+                dict(id=i, group_id=i, panel="d", family=name)
+                for i, name in enumerate(["known", "new", "success"])
+            ],
+        )
+        self.write("parent.jsonl", *[result(i, "p", passed=i == 2) for i in range(3)])
+        cmp = self.run_skill()["compare"]
+        self.assertEqual(
+            cmp["missing_training_slices"],
+            [
+                dict(role="parent", slice="family/new", failed_generations=1, cases=1),
+            ],
+        )
+        self.assertIn("No supplied training pairs", " ".join(cmp["checks"]))
+        self.write("train.jsonl", pair() | dict(family="different_scheme"))
+        self.assertNotIn("missing_training_slices", self.run_skill()["compare"])
+
+    def test_independent_content_grades_recompute_gain_loss_and_family_interval(self):
+        self.write(
+            "roster.jsonl",
+            *[
+                dict(id=i, group_id=i, panel="d", family=f"task-{i // 2}")
+                for i in range(6)
+            ],
+        )
+        self.write(
+            "parent.jsonl",
+            *[
+                result(i, "p", independent_passed=i < 3, valid_stop=i != 1)
+                for i in range(6)
+            ],
+        )
+        self.write(
+            "candidate.jsonl",
+            *[
+                result(i, "q", independent_passed=i >= 2, valid_stop=i != 5)
+                for i in reversed(range(6))
+            ],
+        )
+        cmp = self.run_skill("--scope", "compare")["compare"]
+        for section in ("compare", "compare-family"):
+            a, b = [c["slices"]["all"] for c in self.data(section)["checkpoints"]]
+            key = "independent_pass_and_stop"
+            self.assertAlmostEqual(a["means"][key], 2 / 6)
+            self.assertAlmostEqual(b["means"][key], 3 / 6)
+            delta = b["vs_parent"]["outcomes"][key]
+            self.assertEqual((delta["gains"], delta["losses"]), (2, 1))
+            self.assertIsNotNone(delta["delta_ci95"])
+            self.assertEqual(b["review_flags"]["recorded_pass_only"], 2)
+        self.assertIn("3/6 independent passes with valid stop", " ".join(cmp["checks"]))
+        self.assertIn("independent passes with a valid stop", " ".join(cmp["checks"]))
+
+    def test_stable_pass_content_change_and_independent_regrade_survive_reordering(
+        self,
+    ):
+        self.write(
+            "roster.jsonl",
+            *[
+                dict(
+                    case_id=i,
+                    panel_id="d",
+                    group_id=i,
+                    chosen_tokens=1,
+                    rejected_tokens=2,
+                )
+                for i in (1, 2, 3)
+            ],
+        )
+        self.write(
+            "parent.jsonl",
+            result(3, "a", valid_stop=False),
+            result(2, "a"),
+            result(1, "a"),
+        )
+        self.write(
+            "final.jsonl",
+            result(2, "b"),
+            result(1, "b", generated_text="different", independent_passed=False),
+            result(3, "b"),
+        )
+        r = self.run_skill("--scope", "compare")["compare"]
+        detail = [
+            json.loads(line)
+            for line in (self.out / "compare/findings.jsonl").read_text().splitlines()
+        ]
+        flags = {
+            d["roster_line"]: d["flags"] for d in detail if d["role"] == "candidate_1"
+        }
+        self.assertIn("changed_passing_answer", flags[1])
+        self.assertIn("grader_disagreement", flags[1])
+        self.assertNotIn(2, flags)
+        self.assertIn("stop_only_gain", flags[3])
+        message = " ".join(r["checks"])
+        self.assertIn("independent check", message)
+        self.assertIn("independent grades for 1/3", message)
+        self.assertNotIn(
+            "independent_pass_and_stop",
+            self.data("compare")["checkpoints"][1]["slices"]["all"]["means"],
+        )
+        self.assertIn("changed while still passing", message)
+        self.assertIn("stopping alone", message)
+        self.write(
+            "final.jsonl",
+            result(1, "b", independent_passed=1),
+            result(2, "b"),
+            result(3, "b"),
+        )
+        self.assertIn(
+            "independent_passed",
+            str(self.run_skill("--scope", "compare")["compare"]["gaps"]),
         )
 
     def test_missing_and_ambiguous_inputs_are_not_guessed(self):

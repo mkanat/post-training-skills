@@ -42,10 +42,11 @@ grader, independent groups and coverage against the live code. Do not equate an
 automatic match with evidence that a file was actually used.
 
 - The tool looks for conventional file names such as `train`, `pairs`,
-  `comparisons`, `validation`, `updates`, `trainer_state`, `roster`, `parent`,
-  `checkpoint-32` and `final`. It skips hidden paths, symlinks, common
-  dependency, test and restricted directories. Discovery is bounded to 1,500
-  directories. Names alone cannot establish authorization or exhaustiveness.
+  `comparisons`, `validation`, `sft_prompts`, `updates`, `trainer_state`,
+  `roster`, `parent`, `checkpoint-32` and `final`. It skips hidden paths,
+  symlinks, common dependency, test and restricted directories. Discovery is
+  bounded to 1,500 directories. Names alone cannot establish authorization or
+  exhaustiveness.
 - Supported inputs include JSON records, arrays and common wrappers, JSONL,
   NDJSON, CSV and TSV, optionally gzip-compressed. Parquet needs PyArrow in a
   trusted local environment. The defaults are 64 MiB and 100,000 rows per input
@@ -58,6 +59,15 @@ automatic match with evidence that a file was actually used.
   metadata. Missing pair IDs receive content-based IDs for sampling only. A
   single user message becomes its text. Multi-turn context retains roles in
   canonical JSON. Text inspection alone cannot certify the packed masks.
+- To check earlier exposure, look for user turns from the exact parent release.
+  The optional `prior` role recognizes `sft`, `sft_train` and `prior`, `parent`
+  or `sft` with `_prompts` or `_user_turns`. Each row needs one prompt, a
+  `messages` conversation or a `user_turns` array of strings. Compare every
+  structured user turn, including earlier turns, ignoring assistant replies. A
+  plain prompt counts as a single string. For rendered or packed conversations
+  extract the turns using the project's reader. Verify the provenance and
+  completeness of earlier training before interpreting
+  `pairs/prior_overlap.jsonl`.
 - When an explicitly supplied prompt or answer is blank, inspect `blank_rows` in
   the input inventory. The report marks the nonempty subset as partial and keeps
   its analyses in `pairs-subset`. Resolve the blanks against the source reader
@@ -78,6 +88,33 @@ automatic match with evidence that a file was actually used.
   resamples whole families in `compare-family` if doing so preserves the
   original groups. Compare both intervals. A few templates, a single training
   run and a weak grader can leave large uncertainty even with many prompts.
+
+## Investigate the flags
+
+Open `compare/findings.jsonl` and the per-checkpoint `review_flags` in the
+comparison report. These are leads indexed by checkpoint role and one-based
+roster line. The summary shows a limited selection of families or domains.
+Review the complete counts, especially small groups with perfect ranking and no
+generated successes. Look at lost passes, changed passing answers, and gains
+explained by stopping. A passing string that changed can be valid.
+
+When the training and comparison stages both run, `review.json` gives
+`stages.compare.coverage` for observed early endings, extra text, missing
+prefixes or list markers, joined or omitted lines, additions to the first line
+and extra blank lines, including truncated answers with gaps. It counts rejected
+alternatives with the same relationship to the chosen text, overall and within
+matching families or domains. Verify that the labels denote the same task and
+that the supplied training rows were actually used. Inspect other failures,
+including omissions and factual errors, directly. A matching string pattern
+cannot establish adequate task coverage. When some task labels correspond,
+`stages.compare.missing_training_slices` identifies failing groups with no
+matching training label. Verify any label mapping. Novel tasks may be held out
+by design.
+
+For a repair, verify the problem, add the missing controls or training contrasts
+in the project's own pipeline, and run a new private review. Compare the
+original and repaired artifacts and keep both. If the only question left
+requires new training, name that experiment and its cost separately.
 
 ## Resolve gaps locally first
 
@@ -104,6 +141,7 @@ to adapt unfamiliar filenames and field names without changing the project.
     }
   },
   "heldout": "data/dev_pairs.jsonl",
+  "prior": "sft/user_turns.jsonl",
   "updates": "output/global_attempts.csv",
   "roster": "validation/eligible.json",
   "parent": "validation/before.jsonl",

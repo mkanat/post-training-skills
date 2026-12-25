@@ -1,6 +1,7 @@
 """Run with python3 -B -m unittest discover -s tests -p test_preference_audit.py."""
 
 import gzip
+import importlib.util
 import json
 import math
 import re
@@ -227,6 +228,59 @@ class AuditTest(unittest.TestCase):
         self.assertNotIn("matches_chosen", stats["means"])
         for path in self.out.iterdir():
             self.assertNotIn("hidden phrase", path.read_text())
+
+    def test_secondary_grader_derives_controls_from_public_instructions(self):
+        spec = importlib.util.spec_from_file_location(
+            "aro_regrade", SCRIPT.with_name("aro_regrade.py")
+        )
+        grade = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(grade)
+        p = "Use at least 9 whitespace-separated words.\nDoor opens."
+        a = "Door opens. Registration is now open for all visitors."
+        self.assertTrue(grade.check_text("minimum", p, a))
+        self.assertFalse(grade.check_text("minimum", p, a.replace("opens.", "shuts.")))
+        self.assertFalse(grade.check_text("minimum", p, a.replace("now ", "")))
+        prompt = "Start with ID alone on line one. Give exactly 2 bullets.\nRed; Blue"
+        self.assertTrue(grade.check_text("stars", prompt, "ID\n* Red\n* Blue"))
+        self.assertFalse(grade.check_text("stars", prompt, "ID\n* Blue\n* Blue"))
+        prompt = "Return the sum of list entries x where x <= 3.\n" + "\n".join(
+            [
+                "assert fn([1, 2], 2) == 3",
+                "assert fn([3], 1) == 3",
+                "assert fn([-4], 1) == -4",
+            ]
+        )
+        name, args, expected = grade.python_calls(prompt)
+        self.assertEqual(name, "fn")
+        self.assertEqual(len(args), 11)
+        self.assertTrue(all(len(xs) == size for xs, size in args))
+        self.assertEqual(expected[:7], (3, 3, -4, 0, 3, -7, 9))
+        self.assertEqual(expected[-1], 3)
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            grade.python_calls(prompt.replace("sum", "count"))
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            grade.python_calls(prompt.replace("fn([3], 1)", "fn([3], 3)"))
+
+    def test_scoring_needs_a_pinned_checkpoint_before_importing_the_project(self):
+        for mode, args in [
+            ("pairs", ["--build", "data"]),
+            (
+                "preview",
+                ["--config", "cfg", "--public-cache", "public", "--sft-build", "prior"],
+            ),
+        ]:
+            self.cli(
+                mode,
+                *args,
+                "--tokenizer",
+                "tok",
+                "--sample",
+                "1",
+                "--checkpoint",
+                "model",
+                aro=True,
+                error="rescore requires",
+            )
 
     def test_aro_history_excludes_ranking_cases_and_refuses_partial_reports(self):
         case = dict(

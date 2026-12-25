@@ -2,10 +2,8 @@
 """Optional ARO adapter. Run with a trusted project checkout and local data."""
 
 import argparse
-import ast
 import hashlib
 import json
-import re
 import sys
 import tempfile
 from collections import Counter
@@ -37,7 +35,7 @@ def full_prefix(tokens, start):
     return ids[len(ids) - 1 - ids[::-1].index(EOD_ID) :]
 
 
-def packed_pairs(build, tokenizer_path, out, source_cache=None):
+def packed_pairs(build, tokenizer_path, out, source_cache=None, *, sft_build=None):
     from aro.data.chat_format import EOD_ID, IM_END_ID
     from aro.data.posttrain_data import read_pref_rows, verify_build_with_sha
     from aro.data.scaling_corpus import load_verified_tokenizer
@@ -62,6 +60,8 @@ def packed_pairs(build, tokenizer_path, out, source_cache=None):
     if source_cache:
         labels, evidence = source_labels(build, source_cache, tok, meta, width)
 
+    saved_prompts = []
+
     def decode():
         for start in range(0, len(meta), 128):
             rows = range(start, min(start + 128, len(meta)))
@@ -70,7 +70,9 @@ def packed_pairs(build, tokenizer_path, out, source_cache=None):
                 m = meta[index]
                 record = dict(id=m["pair_id"], source=m["source"], panel=digest)
                 if m["source"].startswith("local_verified_"):
-                    record["family"] = m["source"].removeprefix("local_verified_")
+                    record["family"] = (
+                        m["source"].removeprefix("local_verified_").split("_", 1)[0]
+                    )
                 prefixes = []
                 for branch, mask in (("chosen", left[i]), ("rejected", right[i])):
                     lo, hi = m[branch + "_span"]
@@ -90,6 +92,8 @@ def packed_pairs(build, tokenizer_path, out, source_cache=None):
                     prefixes.append(full_prefix(x[i], lo))
                 if prefixes[0] != prefixes[1]:
                     raise ValueError(f"mismatched prompts at pair {index}")
+                if sft_build:
+                    saved_prompts.append(prefixes[0])
                 record["prompt"] = tok.decode(prefixes[0], skip_special_tokens=False)
                 record["group_id"] = hashlib.sha256(
                     record["prompt"].encode()
@@ -98,7 +102,7 @@ def packed_pairs(build, tokenizer_path, out, source_cache=None):
                 yield record
 
     dump(out / "pairs.jsonl", decode())
-    return dict(
+    result = dict(
         manifest=digest,
         tokenizer=manifest.tokenizer_sha256,
         fixture=manifest.is_fixture,
@@ -106,6 +110,11 @@ def packed_pairs(build, tokenizer_path, out, source_cache=None):
         pairs=manifest.pref_pairs,
         sources=evidence,
     )
+    if sft_build:
+        result["sft_overlap"] = match_sft_users(
+            sft_build, manifest.tokenizer_sha256, tok, saved_prompts, dev=False
+        )
+    return result
 
 
 def preview(args):
@@ -115,6 +124,10 @@ def preview(args):
     cfg = load_posttrain_config(args.config)
     if not cfg.data_config.targeted_preferences:
         raise ValueError("preview only supports the local targeted preference fixture")
+    if not args.sft_build:
+        raise ValueError(
+            f"preview requires --sft-build pointing to the verified parent release {cfg.data_config.preference_parent_build_id}"
+        )
     with tempfile.TemporaryDirectory() as scratch:
         _, receipt = build_posttrain_release(
             data_cfg=cfg.data_config,
@@ -122,15 +135,25 @@ def preview(args):
             tokenizer_path=args.tokenizer,
             out_root=Path(scratch),
             public_eval_cache_dir=args.public_cache,
+            preference_parent_dir=args.sft_build,
             is_fixture=True,
             eval_exclusion_cases=cfg.spec.dev_eval_cases_per_domain,
             local_count_per_domain=1,
             seed=cfg.spec.seed,
         )
+        build = Path(scratch) / "posttrain/fixtures/fixture"
         result = packed_pairs(
-            Path(scratch) / "posttrain/fixtures/fixture", args.tokenizer, args.out
+            build,
+            args.tokenizer,
+            args.out,
+            sft_build=args.sft_build,
         )
         result["public_cache_scan"] = receipt["decoded_shard_public_clearance"]
+        result["preference_parent"] = receipt["preference_parent"]
+        if result["sft_overlap"]["matches_by_pair_line"]:
+            raise ValueError("packed preference prompts overlap the parent SFT release")
+        if args.checkpoint:
+            rescore_pairs(args, result, build)
         result["config"] = cfg.data_config.canonical_sha256()
         return result
 
@@ -260,48 +283,6 @@ def history(args):
     return {"inputs": inputs, "roster_basis": "observed only"}
 
 
-def check_constraint(row, answer):
-    """One narrow visible-output check per family. Never execute candidate code."""
-    if not answer.strip():
-        return False
-    kind = row.kind
-    if kind in {"inline", "lines", "outputs", "paragraphs", "prefix", "kv"}:
-        return answer == row.chosen
-    if kind == "stars":
-        lines, gold = answer.splitlines(), row.chosen.splitlines()
-        return (
-            lines[0] == gold[0]
-            and len(lines) == len(gold)
-            and all(line.startswith("* ") and line[2:].strip() for line in lines[1:])
-        )
-    if kind in {"minimum", "maximum"}:
-        bound = int(re.search(r"(\d+) whitespace-separated", row.prompt)[1])
-        count = len(answer.split())
-        return count >= bound if kind == "minimum" else count <= bound
-    if kind not in {"rename", "extra", "missing"}:
-        raise ValueError("unknown dev family")
-    example = row.prompt.splitlines()[1].split("assert ")[1].split(" == ")[0]
-    call = ast.parse(example, mode="eval").body
-    count = len(call.args)
-    fenced = re.search(
-        r"\x60\x60\x60(?:python|py)?\s*\n(.*?)\x60\x60\x60", answer, re.S
-    )
-    try:
-        nodes = ast.parse(fenced[1] if fenced else answer).body
-    except (SyntaxError, ValueError, RecursionError):
-        return False
-    for node in nodes:
-        if isinstance(node, ast.FunctionDef) and node.name == call.func.id:
-            args = node.args
-            capacity = len(args.args) + len(args.posonlyargs)
-            return (
-                count >= capacity - len(args.defaults)
-                and (args.vararg is not None or count <= capacity)
-                and None not in args.kw_defaults
-            )
-    return False
-
-
 def source_labels(build, cache, tok, meta, width):
     """Find source IDs, then compare every matched wire token and both masked spans."""
     import pyarrow.parquet as pq
@@ -407,7 +388,7 @@ def load_policy(args, receipt, scorer):
     return model.eval()
 
 
-def rescore_pairs(args, receipt):
+def rescore_pairs(args, receipt, build):
     """Compare packed actions against independently replayed branches on the same sample."""
     import torch
     from aro.data.chat_format import IM_END_ID
@@ -442,7 +423,7 @@ def rescore_pairs(args, receipt):
     with highest_precision_scope(enabled=True), torch.no_grad():
         for case in roster:
             x, y, cm, rm = read_pref_rows(
-                args.build, [case["train_line"] - 1], slot_len=receipt["slot_len"]
+                build, [case["train_line"] - 1], slot_len=receipt["slot_len"]
             )
             # Trim only the unused causal suffix after the final scored target.
             stop = int(rm[0].nonzero()[-1].item()) + 1
@@ -570,10 +551,14 @@ def generate(model, tok, cases, cap):
                     tool_calls=len(parsed.tool_calls),
                 ),
             )
+        print(
+            f"Generated {start + len(batch)}/{len(ordered)} dev answers",
+            file=sys.stderr,
+        )
 
 
-def sft_overlap(build, tokenizer_hash, tok, cases):
-    """Check exact, complete dev user turns in the prior packed corpus."""
+def match_sft_users(build, tokenizer_hash, tok, prompts, *, dev):
+    """Compare complete user turns from the actual wire prompts to earlier packed SFT."""
     import numpy as np
     from aro.data.chat_format import IM_END_ID, IM_START_ID, encode_literal
     from aro.data.posttrain_data import verify_build_with_sha
@@ -583,13 +568,19 @@ def sft_overlap(build, tokenizer_hash, tok, cases):
         raise ValueError("prior SFT tokenizer mismatch")
     prefix = np.asarray([IM_START_ID, *encode_literal(tok, "user\n")], dtype="<u2")
     wanted = {}
-    for line, case in enumerate(cases, 1):
-        end = case.prompt_ids.index(IM_END_ID)
-        user = np.asarray(case.prompt_ids[1 : end + 1], dtype="<u2")
-        if not np.array_equal(user[: len(prefix)], prefix):
-            raise ValueError("expected a single user turn in dev case")
-        wanted[user.tobytes()] = line
-    if len(wanted) != len(cases):
+    for line, prompt in enumerate(prompts, 1):
+        ids = np.asarray(prompt, dtype="<u2")
+        heads = [
+            i
+            for i in np.flatnonzero(ids == IM_START_ID)
+            if np.array_equal(ids[i : i + len(prefix)], prefix)
+        ]
+        if not heads or dev and (len(heads) != 1 or heads[0] != 1):
+            raise ValueError(f"unexpected user turn structure at prompt {line}")
+        for start in heads:
+            end = prompt.index(IM_END_ID, start)
+            wanted.setdefault(ids[start : end + 1].tobytes(), set()).add(line)
+    if dev and len(wanted) != len(prompts):
         raise ValueError("nonunique dev user turns")
     matches = Counter()
     total = 0
@@ -616,11 +607,12 @@ def sft_overlap(build, tokenizer_hash, tok, cases):
             for lo, hi in zip(heads, ends[offsets], strict=True):
                 key = chunk[lo : hi + 1].tobytes()
                 if key in wanted:
-                    matches[wanted[key]] += 1
+                    matches.update(wanted[key])
     return {
         "manifest": digest,
         "user_turns": total,
-        "matches_by_roster_line": dict(matches),
+        "distinct_queries": len(wanted),
+        ("matches_by_roster_line" if dev else "matches_by_pair_line"): dict(matches),
     }
 
 
@@ -653,10 +645,17 @@ def line_truncations(tok, cases, contrasts):
 
 def dev(args):
     import torch
-    from aro.data.posttrain_preferences import preference_panel
+    from aro.data.posttrain_preferences import (
+        preference_generation_task,
+        preference_panel,
+        verify_contract_contrasts,
+    )
     from aro.data.scaling_corpus import load_verified_tokenizer
     from aro.nn_utils import highest_precision_scope
-    from aro.train.posttrain_worker import targeted_preference_cases
+    from aro.train.posttrain_worker import (
+        score_preference_answer,
+        targeted_preference_cases,
+    )
     from aro.train.public_eval import stable_digest
 
     if (
@@ -673,11 +672,21 @@ def dev(args):
     contrasts = preference_panel(args.seed, "dev", args.cases)
     if args.line_truncations:
         cases, contrasts = line_truncations(tok, cases, contrasts)
+    verify_contract_contrasts(contrasts)
+    backend = None
+    if args.generate and any(row.function for row in contrasts):
+        from aro_local_verifier import qualified_verifier
+
+        backend = qualified_verifier()
     panel = stable_digest([asdict(c) for c in cases])
     roster, wire = [], []
     for c, row in zip(cases, contrasts, strict=True):
-        if not check_constraint(row, row.chosen) or check_constraint(row, row.rejected):
-            raise ValueError(f"failed constraint controls for {row.kind}")
+        if args.generate:
+            task = preference_generation_task(row, c.case_id, args.generate)
+            good, _ = score_preference_answer(task, row.chosen, backend)
+            bad, _ = score_preference_answer(task, row.rejected, backend)
+            if good != 1 or bad != 0:
+                raise ValueError(f"failed grading controls for {row.kind}")
         record = dict(
             id=c.case_id,
             panel=panel,
@@ -711,8 +720,12 @@ def dev(args):
         "cases": len(roster),
     }
     if args.sft_build:
-        receipt["sft_overlap"] = sft_overlap(
-            args.sft_build, receipt["tokenizer"], tok, cases
+        receipt["sft_overlap"] = match_sft_users(
+            args.sft_build,
+            receipt["tokenizer"],
+            tok,
+            [case.prompt_ids for case in cases],
+            dev=True,
         )
     if args.checkpoint is None:
         return receipt
@@ -730,23 +743,152 @@ def dev(args):
             scores.append({**item, **score(model, c)})
         dump(args.out / "scores.jsonl", scores)
         if args.generate:
+            from aro.data import posttrain_preferences
+            from aro.train import posttrain_sandbox, posttrain_worker
+
             protocol = {
                 **score_protocol,
                 "decoder": "greedy-sorted-8",
                 "cap": args.generate,
-                "check": "visible-constraint-v1",
+                "check": "preference-generation-v2",
+                "grader_sources": {
+                    module.__name__: sha(Path(module.__file__))
+                    for module in (
+                        posttrain_preferences,
+                        posttrain_worker,
+                        posttrain_sandbox,
+                    )
+                },
+                "child": sha(posttrain_sandbox.CHILD_RUNNER_PATH),
+                "local_verifier": sha(
+                    Path(__file__).with_name("aro_local_verifier.py")
+                ),
+                "controls_per_label": len(contrasts),
             }
             raw = dict(generate(model, tok, cases, args.generate))
             results = []
             for row, obs in zip(contrasts, scores, strict=True):
                 g = raw[obs["id"]]
-                passed = not g["tool_calls"] and check_constraint(row, g["generated"])
+                task = preference_generation_task(row, obs["id"], args.generate)
+                if g["tool_calls"]:
+                    reward, reason = 0, "unexpected_tool_call"
+                else:
+                    reward, reason = score_preference_answer(
+                        task, g["generated"], backend
+                    )
                 results.append(
-                    dict(obs, **g, passed=passed, protocol=stable_digest(protocol))
+                    dict(
+                        obs,
+                        **g,
+                        passed=reward == 1,
+                        failure_reason=reason,
+                        protocol=stable_digest(protocol),
+                    )
                 )
             receipt["generation"] = protocol
             dump(args.out / "both.jsonl", results)
     return receipt
+
+
+def regrade(args):
+    """Independently challenge a matched dev export without rerunning inference."""
+    from aro.data import posttrain_preferences
+    from aro.train import posttrain_worker
+    from aro_local_verifier import qualified_verifier
+    from aro_regrade import check_content, grade_saved
+    from preference_metrics import align, index, unique
+
+    if args.cases <= 0 or args.cap <= 0:
+        raise ValueError("positive dev roster size and generation budget required")
+    inputs = []
+    roster = index(read(args.roster, "roster", inputs), "roster")
+    panel = unique(roster.values(), "panel")
+    cases = posttrain_preferences.preference_panel(args.seed, "dev", args.cases)
+    expected = {f"dev_pref_v2_{c.kind}_{args.seed}_{i}": c for i, c in enumerate(cases)}
+    if expected.keys() != roster.keys():
+        raise ValueError("need the complete v2 dev roster for this seed and count")
+    for i, (key, case) in enumerate(expected.items(), 1):
+        row = roster[key]
+        if row["family"] != case.kind or any(
+            row[field] != getattr(case, field)
+            for field in ("prompt", "chosen", "rejected")
+        ):
+            raise ValueError(f"dev case {i} does not match the project panel")
+    policies = {}
+    checkpoints = {}
+    protocol = None
+    for role, path in (("parent", args.parent), ("candidate", args.candidate)):
+        if path is None:
+            continue
+        rows = read(path, role, inputs)
+        protocol = protocol or unique(rows, "protocol")
+        ckpt, aligned = align(rows, role, roster, panel, protocol)
+        if ckpt in checkpoints.values():
+            raise ValueError("duplicate checkpoint in regrade")
+        checkpoints[role] = ckpt
+        policies[role] = aligned
+    sources = {
+        "panel": sha(Path(posttrain_preferences.__file__)),
+        "grader": sha(Path(posttrain_worker.__file__)),
+    }
+    backend = None
+    if any(c.function for c in cases):
+        from aro.train import posttrain_sandbox
+
+        sources.update(
+            sandbox=sha(Path(posttrain_sandbox.__file__)),
+            child=sha(posttrain_sandbox.CHILD_RUNNER_PATH),
+        )
+        backend = qualified_verifier()
+    tasks = {
+        k: posttrain_preferences.preference_generation_task(case, k, args.cap)
+        for k, case in expected.items()
+    }
+
+    def current(key, answer):
+        reward, _ = posttrain_worker.score_preference_answer(
+            tasks[key], answer, backend
+        )
+        return reward == 1
+
+    for key, c in expected.items():
+        for answer, verdict in ((c.chosen, True), (c.rejected, False)):
+            if (
+                current(key, answer) != verdict
+                or check_content(c, answer, backend) != verdict
+            ):
+                raise ValueError(f"grading controls failed for {c.kind}")
+    dump(args.out / "roster.jsonl", roster.values())
+    disagreements = {}
+    project_changes = {}
+    for role, observations in policies.items():
+        checked = []
+        for key in roster:
+            row = observations[key]
+            independent = grade_saved(expected[key], row, backend)
+            if integer(row, "output_tokens") > args.cap:
+                raise ValueError("observed answer exceeds configured generation budget")
+            updated = not row["tool_calls"] and current(key, row["generated"])
+            checked.append(
+                dict(row, independent_passed=independent, current_passed=updated)
+            )
+        project_changes[role] = sum(r["current_passed"] != r["passed"] for r in checked)
+        disagreements[role] = sum(
+            r["passed"] != r["independent_passed"] for r in checked
+        )
+        dump(args.out / (role + ".jsonl"), checked)
+    return dict(
+        inputs=inputs,
+        panel=panel,
+        protocol=protocol,
+        checkpoints=checkpoints,
+        seed=args.seed,
+        cases=len(cases),
+        cap=args.cap,
+        sources=sources,
+        disagreements=disagreements,
+        project_grade_changes=project_changes,
+    )
 
 
 def main():
@@ -756,16 +898,19 @@ def main():
     common.add_argument("--out", type=Path, required=True, help="New private directory")
     tokens = argparse.ArgumentParser(add_help=False, parents=[common])
     tokens.add_argument("--tokenizer", type=Path, required=True)
-    mode = modes.add_parser("pairs", parents=[tokens])
+    rescore = argparse.ArgumentParser(add_help=False, parents=[tokens])
+    rescore.add_argument("--sample", type=int, help="Rescore up to N pairs per source")
+    rescore.add_argument("--seed", type=int, default=1729)
+    rescore.add_argument("--checkpoint", type=Path)
+    rescore.add_argument("--sha256")
+    rescore.add_argument("--threads", type=int, default=8)
+    mode = modes.add_parser("pairs", parents=[rescore])
     mode.add_argument("--build", type=Path, required=True)
+    mode.add_argument("--sft-build", type=Path)
     mode.add_argument("--source-cache", type=Path)
-    mode.add_argument("--sample", type=int, help="Rescore up to N pairs per source")
-    mode.add_argument("--seed", type=int, default=1729)
-    mode.add_argument("--checkpoint", type=Path)
-    mode.add_argument("--sha256")
-    mode.add_argument("--threads", type=int, default=8)
-    mode = modes.add_parser("preview", parents=[tokens])
+    mode = modes.add_parser("preview", parents=[rescore])
     mode.add_argument("--config", type=Path, required=True)
+    mode.add_argument("--sft-build", type=Path)
     mode.add_argument("--public-cache", type=Path, required=True)
     mode = modes.add_parser("dev", parents=[tokens])
     mode.add_argument("--checkpoint", type=Path)
@@ -780,6 +925,13 @@ def main():
     mode.add_argument("--sft-build", type=Path)
     mode.add_argument("--threads", type=int, default=8)
     mode.add_argument("--generate", type=int, default=0, metavar="MAX_NEW_TOKENS")
+    mode = modes.add_parser("regrade", parents=[common])
+    mode.add_argument("--roster", type=Path, required=True)
+    mode.add_argument("--parent", type=Path, required=True)
+    mode.add_argument("--candidate", type=Path)
+    mode.add_argument("--cases", type=int, default=128)
+    mode.add_argument("--cap", type=int, default=1024)
+    mode.add_argument("--seed", type=int, default=42)
     mode = modes.add_parser("updates", parents=[common])
     mode.add_argument("log", type=Path)
     mode.add_argument("--boundary", type=Path)
@@ -792,12 +944,13 @@ def main():
         name: sha(directory / name)
         for name in (
             "audit_preferences.py",
+            "aro_local_verifier.py",
+            "aro_regrade.py",
             "preference_metrics.py",
             Path(__file__).name,
         )
     }
-    args.out.mkdir(mode=0o700, parents=True)
-    if args.mode == "pairs":
+    if args.mode in ("pairs", "preview"):
         if args.sample is not None or args.sha256 is not None or args.checkpoint:
             if not (
                 args.sample
@@ -809,15 +962,24 @@ def main():
                 raise ValueError(
                     "rescore requires --checkpoint, --sha256, positive --sample and --threads"
                 )
-        receipt = packed_pairs(args.build, args.tokenizer, args.out, args.source_cache)
+    args.out.mkdir(mode=0o700, parents=True)
+    if args.mode == "pairs":
+        receipt = packed_pairs(
+            args.build,
+            args.tokenizer,
+            args.out,
+            args.source_cache,
+            sft_build=args.sft_build,
+        )
         if args.checkpoint:
-            rescore_pairs(args, receipt)
+            rescore_pairs(args, receipt, args.build)
     else:
         receipt = {
             "preview": preview,
             "updates": updates,
             "history": history,
             "dev": dev,
+            "regrade": regrade,
         }[args.mode](args)
     receipt.update(
         mode=args.mode,

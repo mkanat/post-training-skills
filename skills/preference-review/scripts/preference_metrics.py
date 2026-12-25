@@ -2,6 +2,7 @@
 
 import math
 import random
+import re
 import unicodedata
 from collections import Counter, defaultdict
 from statistics import fmean, median
@@ -214,6 +215,93 @@ def evaluate(args, case, row, reference):
     return measures
 
 
+def text_patterns(chosen, other):
+    """Describe literal relationships, without guessing which text is correct."""
+    if chosen == other or not other.strip():
+        return []
+    patterns = []
+    if chosen.startswith(other):
+        patterns.append("prefix")
+    if other.startswith(chosen):
+        patterns.append("extension")
+    if chosen.endswith(other):
+        patterns.append("suffix")
+    lines = chosen.splitlines()
+    if len(lines) >= 2:
+        if all(lines) and any(other == sep.join(lines) for sep in (" ", ", ", "; ")):
+            patterns.append("joined_lines")
+        if re.search(r"(?m)^[ \t]*[-*+][ \t]+\S", chosen) and not re.search(
+            r"(?m)^[ \t]*[-*+][ \t]+\S", other
+        ):
+            patterns.append("missing_bullets")
+        actual = other.splitlines()
+        content = [s for s in actual if s.strip()]
+        if len(actual) > len(lines) and content == [s for s in lines if s.strip()]:
+            patterns.append("extra_blank_lines")
+        if (
+            lines[0]
+            and other.startswith(lines[0] + " ")
+            and "joined_lines" not in patterns
+        ):
+            patterns.append("continued_first_line")
+        if all(s.strip() for s in lines) and 0 < len(content) < len(lines):
+            if len(actual) > len(content) and content == lines[: len(content)]:
+                patterns.append("truncated_with_gaps")
+            if (
+                len(content) >= 2
+                and content[0] == lines[0]
+                and content[-1] == lines[-1]
+            ):
+                rest = iter(lines[1:-1])
+                if all(s in rest for s in content[1:-1]):
+                    patterns.append("omitted_interior_lines")
+    return patterns
+
+
+def review_flags(case, values, observed, previous, baseline):
+    """Identify cases to inspect, without treating a text difference as a grading error."""
+    if "passed" not in values:
+        return []
+    flags = []
+    if values.get("rank_only"):
+        flags.append("rank_only")
+    if "independent_passed" in observed:
+        independent = observed["independent_passed"]
+        if type(independent) is not bool:
+            raise ValueError("independent_passed must be true or false")
+        if independent != observed["passed"]:
+            flags.append("grader_disagreement")
+            flags.append(
+                "independent_pass_only" if independent else "recorded_pass_only"
+            )
+    if values.get("matches_rejected") and values["passed"]:
+        flags.append("rejection_passed")
+    if values.get("matches_chosen") and not values["passed"]:
+        flags.append("chosen_failed")
+    if (
+        "matches_neither" in values
+        and values["valid_stop"]
+        and not values["passed"]
+        and not values["empty_output"]
+    ):
+        if values["matches_neither"]:
+            flags.append("failed_outside_pair")
+        for pattern in text_patterns(case["chosen"], observed["generated"]):
+            flags.append("failed_" + pattern)
+            if values["matches_neither"]:
+                flags.append("unrepresented_" + pattern)
+    if baseline and baseline["pass_and_stop"] != values["pass_and_stop"]:
+        flags.append("gained_pass" if values["pass_and_stop"] else "lost_pass")
+    if baseline and values["pass_and_stop"]:
+        if baseline["passed"] and not baseline["valid_stop"]:
+            flags.append("stop_only_gain")
+        if baseline["pass_and_stop"] and observed.get("generated") != previous.get(
+            "generated"
+        ):
+            flags.append("changed_passing_answer")
+    return flags
+
+
 def bootstrap(groups, seed, resamples):
     """Resample whole groups with replacement, retaining the case-weighted statistic."""
     totals = [(sum(groups[g]), len(groups[g])) for g in sorted(groups)]
@@ -263,7 +351,14 @@ def contrast(before, after, groups, args, intervals):
         "mean_change": {k: fmean(b[k] - a[k] for a, b in pairs) for k in before[0]}
     }
     outcomes = {}
-    for metric in ("win", "clears_margin", "passed", "valid_stop", "pass_and_stop"):
+    for metric in (
+        "win",
+        "clears_margin",
+        "passed",
+        "valid_stop",
+        "pass_and_stop",
+        "independent_pass_and_stop",
+    ):
         if metric not in before[0]:
             continue
         deltas = defaultdict(list)
@@ -343,6 +438,12 @@ def compare(args, load):
     if problems:
         raise ValueError("\n".join(problems))
     ref_id, raw = policies.pop("reference", (None, {}))
+    # A targeted sample can reveal disagreements but cannot estimate whole-panel change.
+    fully_regraded = args.measure != "rank" and all(
+        "independent_passed" in row
+        for _, observations in policies.values()
+        for row in observations.values()
+    )
     reference = {key: branch_scores(roster[key], row) for key, row in raw.items()}
     result = {
         "panel": panel,
@@ -355,14 +456,27 @@ def compare(args, load):
     expected_fields = None
     checkpoints = set()
     details = []
+    findings = []
     for i, (role, (checkpoint, aligned)) in enumerate(policies.items()):
         if checkpoint in checkpoints:
             raise ValueError("repeated checkpoint identity in comparison")
         checkpoints.add(checkpoint)
         data = {}
+        by_key = {}
         for line, (key, case) in enumerate(roster.items(), 1):
             try:
                 values = evaluate(args, case, aligned[key], reference.get(key))
+                flags = review_flags(
+                    case,
+                    values,
+                    aligned[key],
+                    policies["parent"][1][key],
+                    base.get(key),
+                )
+                if fully_regraded:
+                    values["independent_pass_and_stop"] = int(
+                        aligned[key]["independent_passed"] and values["valid_stop"]
+                    )
             except ValueError as error:
                 raise ValueError(f"{role}, roster line {line}: {error}") from error
             if expected_fields is None:
@@ -372,6 +486,9 @@ def compare(args, load):
                     "inconsistent diagnostic coverage across cases or checkpoints"
                 )
             data[key] = values
+            by_key[key] = flags
+            if flags:
+                findings.append({"roster_line": line, "role": role, "flags": flags})
             detail = {"roster_line": line, "role": role, "values": values}
             if i:
                 detail["change"] = {k: v - base[key][k] for k, v in values.items()}
@@ -387,6 +504,13 @@ def compare(args, load):
                 "groups": len(set(groups)),
                 **summarize(selected),
             }
+            counts = Counter(flag for key in keys for flag in by_key[key])
+            if counts:
+                entry["review_flags"] = dict(counts)
+            if "passed" in selected[0]:
+                entry["independent_checked"] = sum(
+                    "independent_passed" in aligned[k] for k in keys
+                )
             if "empty_output" in selected[0]:
                 counts = Counter(aligned[k]["generated"] for k in keys)
                 entry["visible_answers"] = {
@@ -421,4 +545,4 @@ def compare(args, load):
                 for i, value in enumerate(wins[1:], 1)
             ],
         }
-    return result, {"cases": details}
+    return result, {"cases": details, "findings": findings}

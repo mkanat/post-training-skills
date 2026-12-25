@@ -133,6 +133,16 @@ python3 -B "$audit" pairs train.jsonl --heldout dev.jsonl \
   means missing evidence. A shared family can be intentional. Compare genuinely
   new families and review semantic neighbors before claiming generalization.
   Never inspect a locked split without authorization.
+- To test earlier exposure, use `--prior earlier.jsonl` with one `prompt` string
+  or `user_turns` array of nonempty strings per row. For multi-turn pair
+  prompts, include `user_turns` on each pair in addition to the full context.
+  The automatic entry point extracts these from structured chat.
+  `prior_overlap.jsonl` records one earlier line per affected pair, preferring
+  an exact match. Folded counts include exact matches. Verify the parent digest,
+  user boundaries and scheduled coverage. Assess deliberate retention separately
+  from leakage into development. If the project stores packed records, scan the
+  actual user tokens and verify again after packing and replacing any rejected
+  candidates. Check replacements too.
 - `findings.jsonl` identifies repeated prompts, identical candidates, reversed
   preferences and differences erased by Unicode normalization, case folding or
   whitespace folding. These are leads. Case or spacing may be the entire task.
@@ -314,6 +324,17 @@ python3 -B "$audit" compare tasks.jsonl before.jsonl after.jsonl \
   stop and continuation probabilities there, and test fresh counterexamples from
   the training population. Keep evaluation failures out of the training set.
   Multiple answers can be valid, so an exact mismatch alone is not a failure.
+- Supply `independent_passed` on rows for which a separate check of visible
+  content is available. Use a Boolean and omit it when unknown. Join by
+  checkpoint, protocol, panel and case, verifying the actual output. Retain the
+  grader identity, scope and evidence in the private notes. The report counts
+  regraded cases separately and flags disagreements in each direction. When all
+  cases at every checkpoint have a second grade, `independent_pass_and_stop`
+  gives the additional pass rate, gains, losses and paired uncertainty while
+  retaining `passed`. Use the same independent protocol for every observation. A
+  targeted subset supplies disagreement counts only. When the production grader
+  changes, also rerun it on the original answers and preserve the versioned
+  results.
 - For `both`, join the two observations by the **same prompt and case**.
   Generate from the prompt alone, without candidates or label hints. Verify
   independently of the training judge. Use separate comparisons when the prompts
@@ -376,6 +397,23 @@ semantics. Do not interpret this loss as an oracle for other objectives.
   promotion.
 
 ## 6. Close the loop
+
+Use the flags to test specific explanations. A strict prefix of a longer answer
+with an accepted stop may expose an early ending. Check token boundaries and the
+loss mask first. A visible text prefix need not be a token prefix. On fresh
+training prompts, test both premature endings and extra text with short and long
+correct answers. Also test cases where only the content is wrong, such as the
+wrong quantity, swapped fields or a wrong operation in a callable function.
+Check a valid alternative so a stricter grader cannot pass by rejecting
+everything. Use the project’s trusted isolation for any execution. Treat
+unavailable infrastructure as missing evidence.
+
+Compare the served task, the label and the actual score. If the choices omit the
+failure, test a separate dev contrast before changing the training recipe.
+Rebuild with fresh identifiers and disjoint prompts. Verify both branches,
+held-out overlap and shortcut rates in the packed release, then measure
+generation and ranking again under comparable conditions. Preserve the original
+panel when a prompt or allowed response changes.
 
 Report the decision, artifact identities, coverage, denominators, gains and
 losses, uncertainty, sensitive slices and the strongest competing explanation.

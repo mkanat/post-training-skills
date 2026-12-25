@@ -22,6 +22,7 @@ from preference_metrics import (
     repeated_line,
     repeated_trigram,
     text,
+    text_patterns,
 )
 
 
@@ -119,10 +120,12 @@ class Slice:
         self.gaps = defaultdict(list)
         self.prompts = Counter()
         self.groups = Counter()
+        self.rejections = Counter()
 
-    def add(self, row, signals):
+    def add(self, row, signals, patterns):
         self.n += 1
         self.prompts[row["prompt"]] += 1
+        self.rejections.update(patterns)
         if "group_id" in row:
             self.groups[text(row, "group_id")] += 1
         for name, direction in signals.items():
@@ -163,6 +166,7 @@ class Slice:
         return {
             "pairs": self.n,
             "distinct_prompts": len(self.prompts),
+            "rejection_patterns": dict(self.rejections),
             "rows_with_group": self.groups.total(),
             "distinct_groups": len(self.groups),
             "largest_group": max(self.groups.values(), default=None),
@@ -214,16 +218,17 @@ def audit_pairs(rows, split, seed, sample_size):
             ]
             source = text(row, "source") if "source" in row else "(unknown)"
             signals = advantages(row)
-            slices["all"].add(row, signals)
-            slices["source/" + source].add(row, signals)
+            patterns = text_patterns(chosen, rejected)
+            slices["all"].add(row, signals, patterns)
+            slices["source/" + source].add(row, signals, patterns)
             for field in ("domain", "family"):
                 if field in row:
-                    slices[field + "/" + text(row, field)].add(row, signals)
+                    slices[field + "/" + text(row, field)].add(row, signals, patterns)
             if "shorter_tokens" in signals:
                 group = {-1: "longer", 0: "equal", 1: "shorter"}[
                     signals["shorter_tokens"]
                 ]
-                slices["chosen_length/" + group].add(row, signals)
+                slices["chosen_length/" + group].add(row, signals, patterns)
         except ValueError as error:
             raise ValueError(f"{split} line {line}: {error}") from error
         fields = {
@@ -320,15 +325,67 @@ def blind_review(rows, sample, args, load):
     return {"review_files": len(args.decisions), "slices": slices}, {"reviews": results}
 
 
+def prior_overlap(prior, splits):
+    """Count affected pairs once, keeping only line numbers as evidence."""
+
+    def turns(row):
+        if "user_turns" not in row:
+            return [text(row, "prompt")]
+        values = row["user_turns"]
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(isinstance(s, str) and s.strip() for s in values)
+        ):
+            raise ValueError("expected nonempty user turns")
+        return values
+
+    wanted = {turn for rows in splits.values() for row in rows for turn in turns(row)}
+    folded_wanted = {folded(t) for t in wanted}
+    exact, normalized = {}, {}
+    count = 0
+    for prior_line, row in enumerate(prior, 1):
+        for turn in turns(row):
+            count += 1
+            if turn in wanted:
+                exact.setdefault(turn, prior_line)
+            key = folded(turn)
+            if key in folded_wanted:
+                normalized.setdefault(key, prior_line)
+    result = {"user_turns": count, "rows": len(prior)}
+    hits = []
+    for split, rows in splits.items():
+        summary = {"pairs": len(rows), "exact_rows": 0, "folded_rows": 0}
+        for line, row in enumerate(rows, 1):
+            values = turns(row)
+            literal = [exact[t] for t in values if t in exact]
+            near = [normalized[f] for t in values if (f := folded(t)) in normalized]
+            if near:
+                summary["folded_rows"] += 1
+                summary["exact_rows"] += bool(literal)
+                hits.append(
+                    {
+                        "split": split,
+                        "line": line,
+                        "prior_line": min(literal or near),
+                        "exact": bool(literal),
+                    }
+                )
+        result[split] = summary
+    return result, hits
+
+
 def pairs(args, load):
     rows = load(args.train, "train")
     if args.expected_pairs is not None and len(rows) != args.expected_pairs:
         raise ValueError("training row count differs from --expected-pairs")
     train, indexes, sample, flags = audit_pairs(rows, "train", args.seed, args.sample)
     result = {"train": train, "heldout": None, "overlap": None}
+    splits = {"train": rows}
     if args.heldout:
+        splits["heldout"] = load(args.heldout, "heldout")
         heldout, other, _, more = audit_pairs(
-            load(args.heldout, "heldout"), "heldout", args.seed, 0
+            splits["heldout"], "heldout", args.seed, 0
         )
         flags.extend(more)
         overlap = {}
@@ -348,6 +405,10 @@ def pairs(args, load):
             }
         result.update(heldout=heldout, overlap=overlap)
     details = {"findings": flags, "sample": sample}
+    if args.prior:
+        result["prior_overlap"], details["prior_overlap"] = prior_overlap(
+            load(args.prior, "prior"), splits
+        )
     if args.review_form or args.decisions:
         result["independent_review"], extra = blind_review(rows, sample, args, load)
         details.update(extra)
@@ -507,6 +568,7 @@ def parser():
     )
     p.add_argument("train", type=Path)
     p.add_argument("--heldout", type=Path)
+    p.add_argument("--prior", type=Path, help="Earlier prompt or user_turns records")
     review = p.add_mutually_exclusive_group()
     review.add_argument(
         "--review-form",
@@ -591,6 +653,7 @@ def main():
             "mode",
             "train",
             "heldout",
+            "prior",
             "decisions",
             "candidates",
             "roster",

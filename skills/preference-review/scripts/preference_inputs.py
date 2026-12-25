@@ -15,6 +15,7 @@ from audit_preferences import finite_float, unique_keys
 ROLES = (
     "train",
     "heldout",
+    "prior",
     "updates",
     "schedule",
     "roster",
@@ -23,6 +24,7 @@ ROLES = (
     "reference",
 )
 PATTERNS = {
+    "prior": r"(?:prior|sft|parent)_(?:user_turns|prompts)|sft(?:_train)?",
     "train": r"train(?:ing)?|(?:train_)?(?:preferences?|prefs|pairs|comparisons|dpo|simpo)(?:_pairs|_train)?|(?:dpo|simpo)_train_pairs",
     "heldout": r"(?:dev|val|valid|validation)(?:_pairs|_preferences|_comparisons|_prefs)?|(?:pairs|preferences|prefs|comparisons|dpo|simpo)_(?:dev|val|valid|validation)",
     "updates": r"(?:train_)?(?:attempts|updates|telemetry|trainer_state|steps|metrics|training_log)",
@@ -135,7 +137,7 @@ def discover(root, roles):
                 ambiguous[role] = paths
         elif len(paths) == 1:
             plan[role] = paths[0]
-        elif role in ("train", "heldout") and is_single_set(paths):
+        elif role in ("train", "heldout", "prior") and is_single_set(paths):
             plan[role] = sorted(
                 paths, key=lambda p: int(SHARD.fullmatch(EXT.sub("", Path(p).name))[2])
             )
@@ -339,6 +341,7 @@ SCORE = (
         "checkpoint",
         "case_hash",
         "generated",
+        "independent_passed",
         "stop_at_end",
         "stop_before_end",
         "entropy",
@@ -364,6 +367,7 @@ LOG = {
 FIELDS = {
     "train": PAIRS,
     "heldout": PAIRS,
+    "prior": {"prompt", "messages", "user_turns"},
     "updates": LOG,
     "schedule": {"id", "source", "step"} | COUNTS,
     "roster": ROSTER,
@@ -406,6 +410,24 @@ def canonical(obj):
     )
 
 
+def prior_turns(item):
+    """Ignore assistant responses and retain every complete user turn."""
+    if len(item) != 1:
+        raise ValueError("need exactly one prior prompt, messages or user_turns field")
+    field, value = next(iter(item.items()))
+    if field == "messages" or (field == "prompt" and isinstance(value, list)):
+        value = [m["content"] for m in messages(value, "prior") if m["role"] == "user"]
+    elif field == "prompt":
+        value = [value]
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(s, str) and s.strip() for s in value)
+    ):
+        raise ValueError("need at least one nonempty prior user turn")
+    return value
+
+
 class BlankPair(ValueError):
     """Oriented, fully identified example with an explicitly empty text field."""
 
@@ -438,6 +460,9 @@ def pair_text(item, context):
         a, b = a[-1]["content"], b[-1]["content"]
     if isinstance(p, list):
         chat = messages(p, "prompt")
+        turns = [m["content"] for m in chat if m["role"] == "user"]
+        if turns and all(s.strip() for s in turns):
+            item["user_turns"] = turns
         p = (
             chat[0]["content"]
             if len(chat) == 1 and chat[0]["role"] == "user"
@@ -487,7 +512,9 @@ def convert(row, kind, fields, constants, csv_row, occurrences):
             if value == "":
                 continue
             value = loads(
-                value.lower() if name in {"stepped", "passed", "valid_stop"} else value
+                value.lower()
+                if name in {"stepped", "passed", "valid_stop", "independent_passed"}
+                else value
             )
         if csv_row and name == "skipped_reason" and value == "":
             continue
@@ -496,7 +523,7 @@ def convert(row, kind, fields, constants, csv_row, occurrences):
         if key in item and item[key] != v:
             raise ValueError(f"supplied {key} conflicts with row")
         item[key] = v
-    if kind in ("train", "heldout"):
+    if kind in ("train", "heldout", "prior"):
         if any(
             row.get(n) and n not in fields.values()
             for n in ("input", "system", "context", "history", "tools")
@@ -504,6 +531,8 @@ def convert(row, kind, fields, constants, csv_row, occurrences):
             raise ValueError(
                 "additional context needs the project's full prompt renderer"
             )
+        if kind == "prior":
+            return {"user_turns": prior_turns(item)}
         if (
             "chosen" not in item
             and "rejected" not in item

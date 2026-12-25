@@ -7,6 +7,14 @@ no remote storage or training commands. It writes private exports, which may
 include complete examples and generated answers. Choose a new output directory
 per invocation and use only runs and dev data you are allowed to inspect.
 
+For a v2 dev evaluation, first look for `dev_preference/` under the attempt. Run
+`review_preferences.py --root "$ATTEMPT/dev_preference" --scope compare`. The
+ordinary portable entry point recognizes the paired roster, parent and candidate
+there, including when the parent was cached. A standalone evaluation is exported
+in the parent slot as a single-checkpoint screen. Verify the checkpoint digest
+and stage before interpreting it. These files contain visible text. Keep them
+private.
+
 Use the project environment with `aro` and `tools` importable. From the project
 root, set `SKILL` to the installed skill directory, `TOK` to the matching
 tokenizer and the other path variables below to the artifacts you have verified.
@@ -52,16 +60,19 @@ control sequence. Grouping by prompt hash only detects exact duplicates.
   available. This cannot reconstruct absent votes, judge rationale or human
   agreement.
 - For a proposed local targeted build, use
-  `preview --config "$CAMPAIGN" --tokenizer "$TOK" --public-cache "$PUBLIC_CACHE" --out "$work/fixture"`.
+  `preview --config "$CAMPAIGN" --tokenizer "$TOK" --public-cache "$PUBLIC_CACHE" --sft-build "$SFT_BUILD" --out "$work/fixture"`.
   This invokes the project's fixture builder, including its checks on locally
-  authored code and public exclusions. Verify the cache first. The temporary
-  fixture and its receipt describe the recipe. Repeat `pairs` against the
-  released build before making claims about training.
-- To check prior SFT exposure, add `--sft-build "$SFT_BUILD"` to `dev`. This
-  scans complete user turns in verified packed shards using exact token
-  equality, logs the number of turns and reports matching roster lines. It does
-  not cover paraphrases, related tasks, pretraining or exposure through
-  selection.
+  authored code, the pinned parent SFT release and public exclusions. Verify the
+  cache first. Inspect `preference_parent` in the receipt and the independent
+  packed scan in `sft_overlap`. Add the same `--sample`, `--checkpoint` and
+  `--sha256` options as below to rescore before the temporary shards are
+  removed. The temporary fixture and its receipt describe the recipe. Repeat
+  `pairs` against the released build before making claims about training.
+- To check prior SFT exposure, add `--sft-build "$SFT_BUILD"` to `dev` or
+  `pairs`. This scans complete user turns in verified packed shards using exact
+  token equality, logs the number of turns and reports matching roster or pair
+  lines. It does not cover paraphrases, related tasks, pretraining or exposure
+  through selection.
 
 ## Compare the same training examples at saved steps
 
@@ -92,10 +103,10 @@ gradient equivalence.
 
 ```sh
 python -B "$exporter" dev --tokenizer "$TOK" --seed 42 --cases 128 \
-  --checkpoint "$PARENT" --sha256 "$PARENT_SHA" --generate 192 \
+  --checkpoint "$PARENT" --sha256 "$PARENT_SHA" --generate "$CAP" \
   --out "$work/dev0"
 python -B "$exporter" dev --tokenizer "$TOK" --seed 42 --cases 128 \
-  --checkpoint "$FINAL" --sha256 "$FINAL_SHA" --generate 192 \
+  --checkpoint "$FINAL" --sha256 "$FINAL_SHA" --generate "$CAP" \
   --out "$work/dev1"
 python -B "$audit" compare "$work/panel/roster.jsonl" \
   "$work/dev0/both.jsonl" "$work/dev1/both.jsonl" --measure both \
@@ -103,13 +114,15 @@ python -B "$audit" compare "$work/panel/roster.jsonl" \
   --out "$work/dev-change"
 ```
 
-Use trusted local checkpoints with independently known SHA-256 hashes. The
-loader verifies FP32 master weights and tokenizer identity. Use a single parent
-for a preflight. Insert available intermediate results in order. Omit
-`--generate` and use `scores.jsonl` with `--measure rank` for ranking alone. The
-adapter uses the targeted dev panel from the current checkout. Check its digest
-against the original release or label the analysis as a new diagnostic. A new
-panel cannot recreate historical outputs.
+Use trusted local checkpoints with independently known SHA-256 hashes. Resolve
+`CAP` from the evaluation configuration and keep it fixed. Record decoder,
+batching and verification differences from the actual campaign. The loader
+verifies FP32 master weights and tokenizer identity. Use a single parent for a
+preflight. Insert available intermediate results in order. Omit `--generate` and
+use `scores.jsonl` with `--measure rank` for ranking alone. The adapter uses the
+targeted dev panel from the current checkout. Check its digest against the
+original release or label the analysis as a new diagnostic. A new panel cannot
+recreate historical outputs.
 
 - Scores use the full completion through `im_end`, FP64 sums of FP32 token
   scores and a dense cross-check on the chosen branch. Inspect the next-token
@@ -120,19 +133,54 @@ panel cannot recreate historical outputs.
   eight. The cap is in generated tokens. The private export contains parsed
   visible text, tool-call count, stop reason and verdict. A valid stop requires
   `im_end`. Check raw protocol errors separately.
-- These are **narrow constraint checks**. Copy, separator, prefix and key-value
-  cases require exact text. Bullets check the header, bullet count and
-  structure. Word bounds check length only. Python checks parse a function name
-  and compatible positional arity without running generated code. Empty answers
-  and tool calls fail. Positive and negative controls must pass their expected
-  checks. Neither factual accuracy nor functional correctness follows from these
-  probes.
+- Use a checkout with the v2 panel and `preference_generation_task` API. The
+  adapter calls the project's content grader and checks the positive and
+  negative controls before generation. Copying, separators, labels and bullets
+  preserve the requested facts. Word limits also require the given facts and an
+  allowed registration sentence. Python checks actual behavior on public and
+  private calls. Passing these calls does not prove general correctness. A
+  content grade is separate from a valid stop. Empty answers and tool calls
+  fail. Compare v2 results only within a matching protocol and roster.
+- Local Python grading requires a trusted Linux host with `/usr/bin/bwrap`,
+  `/usr/bin/python3` and working user and network namespaces. The optional
+  verifier isolates each answer with a read-only root, system interpreter and
+  libraries, a cleared environment, no host network and strict child limits. It
+  checks known good and bad probes before scoring. If qualification fails, keep
+  ranking separate and use an approved isolated project worker for generation.
+  Never run generated code in a host subprocess.
 - To investigate early endings, repeat `dev` with `--line-truncations`. This
   selects two-line copies from the requested dev panel and substitutes the first
   line as the rejection. It produces a separate panel digest. Compare against
   the original two-line slice and inspect the actual first divergent tokens. A
   punctuation token can already encode the newline. Keep this exploratory
   variant separate from any promotion gate.
+
+## Regrade the saved dev answers
+
+Once you have checked the identities of the two exports, run this step without
+repeating inference. Use only an approved environment for Python grading. For
+the CPU adapter, substitute `"$work/panel/roster.jsonl"` and the two
+`both.jsonl` files. For a parent screen omit `--candidate`.
+
+```sh
+dev="$ATTEMPT/dev_preference"
+python -B "$exporter" regrade --roster "$dev/roster.jsonl" \
+  --parent "$dev/parent.jsonl" --candidate "$dev/candidate.jsonl" \
+  --seed 42 --cases 128 --cap "$CAP" --out "$work/recheck"
+python -B -E "$SKILL/scripts/review_preferences.py" \
+  --root "$work/recheck" --scope compare --out "$work/checked"
+```
+
+The adapter matches v2 dev identities, prompts and alternatives against the
+trusted checkout. It checks both control answers and re-evaluates the saved
+visible answers with the current grader and a second implementation. The second
+grader reads public instructions and checks the visible examples plus additional
+calls for Python. Both use the same qualified sandbox. Inspect
+`project_grade_changes` and `disagreements` in the receipt, then compare
+`passed`, `current_passed` and `independent_passed` per case. The portable
+comparison keeps the recorded and independent grades separate. Review any
+disagreement before trusting either result. Changed prompts or label choices
+require a separate panel.
 
 ## Reconcile saved telemetry and verdicts
 

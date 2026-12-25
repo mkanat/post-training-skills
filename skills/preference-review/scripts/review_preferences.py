@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ from pathlib import Path
 from preference_inputs import GEN, RANK, ROLES, discover, loads, prepare
 
 STAGES = {
-    "pairs": ("train", "heldout"),
+    "pairs": ("train", "heldout", "prior"),
     "updates": ("updates", "schedule"),
     "compare": ("roster", "parent", "candidates", "reference"),
 }
@@ -78,6 +79,8 @@ def execute(stage, paths, plan, target):
         args = [file("train"), *args]
         if "heldout" in paths:
             args += ["--heldout", file("heldout")]
+        if "prior" in paths:
+            args += ["--prior", file("prior")]
     elif stage == "updates":
         args = [file("updates"), *args]
         if "schedule" in paths:
@@ -148,6 +151,171 @@ def interval(ci, groups, cluster):
     )
 
 
+PATTERNS = {
+    "prefix": "early endings",
+    "extension": "answers with extra text",
+    "suffix": "answers missing initial text",
+    "joined_lines": "answers joining separate lines",
+    "missing_bullets": "answers without list markers",
+    "extra_blank_lines": "answers with extra blank lines",
+    "truncated_with_gaps": "early endings with extra blank lines",
+    "continued_first_line": "answers adding text to the first line",
+    "omitted_interior_lines": "answers omitting intermediate lines",
+}
+
+
+def readable_slice(label):
+    name = label.partition("/")[2]
+    return name if re.fullmatch(r"[\w .-]{1,64}", name) else "(see private report)"
+
+
+def compare_coverage(stages, out):
+    """Count observed failure patterns and training rejections separately on shared slices."""
+    pairs, comparison = stages.get("pairs", {}), stages.get("compare", {})
+    if not pairs.get("completed") or not comparison.get("completed"):
+        return
+    train = loads((out / pairs["report"]).read_text(encoding="utf-8"))["analysis"][
+        "train"
+    ]["slices"]
+    checkpoints = loads((out / comparison["report"]).read_text(encoding="utf-8"))[
+        "analysis"
+    ]["checkpoints"]
+    coverage = []
+    absent = []
+    for cp in checkpoints:
+        slices = cp["slices"]
+        common = train.keys() & slices.keys()
+        dimension = next(
+            (d for d in ("family/", "domain/") if any(k.startswith(d) for k in common)),
+            None,
+        )
+        for label in sorted(slices):
+            if label != "all" and (not dimension or not label.startswith(dimension)):
+                continue
+            if label not in train:
+                group = slices[label]
+                if "pass_and_stop" in group["means"]:
+                    failures = round(
+                        group["cases"] * (1 - group["means"]["pass_and_stop"])
+                    )
+                    if failures:
+                        absent.append(
+                            dict(
+                                role=cp["role"],
+                                slice=label,
+                                failed_generations=failures,
+                                cases=group["cases"],
+                            )
+                        )
+                continue
+            for pattern, error in PATTERNS.items():
+                failures = (
+                    slices[label].get("review_flags", {}).get("failed_" + pattern, 0)
+                )
+                if not failures:
+                    continue
+                count = train[label]["rejection_patterns"].get(pattern, 0)
+                total = train[label]["pairs"]
+                coverage.append(
+                    dict(
+                        role=cp["role"],
+                        slice=label,
+                        pattern=pattern,
+                        failed_generations=failures,
+                        training_rejections=count,
+                        training_pairs=total,
+                    )
+                )
+                if count == 0 and (label != "all" or dimension is None):
+                    role = cp["role"].replace("_", " ").capitalize()
+                    location = "" if label == "all" else " in " + readable_slice(label)
+                    comparison["checks"].append(
+                        f"{role}{location} failed in {failures} {'case' if failures == 1 else 'cases'} involving {error}. The same text pattern appears in 0/{total} supplied training rejections. Verify coverage and build independent training examples if missing."
+                    )
+    if coverage:
+        comparison["coverage"] = coverage
+    if absent:
+        comparison["missing_training_slices"] = absent
+        for row in sorted(absent, key=lambda r: r["failed_generations"], reverse=True)[
+            :8
+        ]:
+            role = row["role"].replace("_", " ").capitalize()
+            label = row["slice"]
+            comparison["checks"].append(
+                f"{role} failed on {row['failed_generations']}/{row['cases']} generations in "
+                f"{label.partition('/')[0]} {readable_slice(label)}. No supplied training pairs carry that label. "
+                "Check label mappings and whether these tasks should be held out."
+            )
+
+
+def generation_checks(cp, role):
+    """Surface within-checkpoint failures even without any measured change."""
+    slices = cp["slices"]
+    item = slices["all"]
+    flags = item.get("review_flags", {})
+    if not flags:
+        return []
+    lines = []
+    if flags.get("rank_only"):
+        wins = item["ranking"]["wins"]
+        noun = "ranking win" if wins == 1 else "ranking wins"
+        lines.append(
+            f"{role} failed to produce a passing answer with a valid stop on {flags['rank_only']} of {wins} {noun}."
+        )
+    for pattern, description in PATTERNS.items():
+        flag = "unrepresented_" + pattern
+        if flags.get(flag):
+            lines.append(
+                f"{role} had {flags[flag]} {'failure' if flags[flag] == 1 else 'failures'} involving {description} with valid stops that differ from the offered rejection. Check whether training covers these errors."
+            )
+    if flags.get("failed_outside_pair"):
+        lines.append(
+            f"{role} had {flags['failed_outside_pair']} nonempty failures with valid stops that matched neither alternative. Inspect missing contrasts before tuning the objective."
+        )
+    if flags.get("stop_only_gain"):
+        lines.append(
+            f"{role} gained {flags['stop_only_gain']} through valid stopping alone under the recorded content grade."
+        )
+    if flags.get("changed_passing_answer"):
+        lines.append(
+            f"{role} had {flags['changed_passing_answer']} answers that changed while still passing. Verify correctness on these cases too."
+        )
+    if flags.get("grader_disagreement"):
+        lines.append(
+            f"{role}'s recorded grade disagreed with the independent check on {flags['grader_disagreement']} of {item['independent_checked']} regraded cases. "
+            f"Only the recorded grader passed {flags.get('recorded_pass_only', 0)} and only the independent grader passed {flags.get('independent_pass_only', 0)}. Resolve these before claiming a gain."
+        )
+    if flags.get("rejection_passed") or flags.get("chosen_failed"):
+        lines.append(
+            f"{role} passed on {flags.get('rejection_passed', 0)} exact rejections and failed on {flags.get('chosen_failed', 0)} exact chosen answers. Reconcile the labels with the grader."
+        )
+    dimension = "family" if any(k.startswith("family/") for k in slices) else "domain"
+    patterns = []
+    for label, group in slices.items():
+        if not label.startswith(dimension + "/"):
+            continue
+        issues = group.get("review_flags", {})
+        if not issues.get("rank_only"):
+            continue
+        n = group["cases"]
+        name = readable_slice(label)
+        wins = group["ranking"]["wins"]
+        successes = round(n * group["means"]["pass_and_stop"])
+        misses = issues["rank_only"]
+        patterns.append(
+            (
+                misses / wins,
+                misses,
+                f"{role} in {dimension} {name} had {wins}/{n} ranking wins and {successes}/{n} successful generations. Generation failed on {misses} of those wins.",
+            )
+        )
+    lines += [s for _, _, s in sorted(patterns, reverse=True)[:8]]
+    lines.append(
+        "Inspect compare/findings.jsonl by checkpoint role and roster line. Treat these flags as leads for review."
+    )
+    return lines
+
+
 def describe(report):
     data = report["analysis"]
     if report["mode"] == "pairs":
@@ -174,6 +342,19 @@ def describe(report):
         for split, label in (("train", "Training"), ("heldout", "Development")):
             if not data[split]:
                 continue
+            if prior := data.get("prior_overlap"):
+                hits = prior[split]
+                lines.append(
+                    f"Against {prior['user_turns']} supplied earlier user turns, "
+                    f"{hits['exact_rows']}/{hits['pairs']} {label.lower()} pairs share an exact turn "
+                    f"and {hits['folded_rows']} match after folding, including exact matches."
+                )
+                if hits["folded_rows"]:
+                    lines.append(
+                        "Check development independence before using these scores."
+                        if split == "heldout"
+                        else "Check whether reusing earlier prompts in preference training was intentional."
+                    )
             features = data[split]["slices"]["all"]["features"]
             for cue, unit in (
                 ("shorter_tokens", "tokens"),
@@ -229,6 +410,7 @@ def describe(report):
         "win": "Strict ranking",
         "valid_stop": "Valid stops",
         "pass_and_stop": "Passing with a valid stop",
+        "independent_pass_and_stop": "Passing the independent check with a valid stop",
     }
     for cp in data["checkpoints"]:
         item = cp["slices"]["all"]
@@ -239,11 +421,20 @@ def describe(report):
         for key, label in (
             ("valid_stop", "valid stops"),
             ("pass_and_stop", "grade passes with valid stop"),
+            ("independent_pass_and_stop", "independent passes with valid stop"),
         ):
             if key in item["means"]:
                 values.append(f"{round(item['means'][key] * n)}/{n} {label}")
         role = cp["role"].replace("_", " ").capitalize()
         lines.append(f"{role} had " + ", ".join(values) + ".")
+        if (
+            item.get("independent_checked")
+            and "independent_pass_and_stop" not in item["means"]
+        ):
+            lines.append(
+                f"{role} has independent grades for {item['independent_checked']}/{n} cases. Whole-panel change needs all cases at each checkpoint."
+            )
+        lines.extend(generation_checks(cp, role))
         if cp["role"] == "parent" and "ranking" in item:
             more = item["ranking"]["max_additional_strict_wins"]
             lines.append(
@@ -311,6 +502,7 @@ def check_families(paths, plan, out, report, result):
             ("win", "ranking"),
             ("valid_stop", "valid stops"),
             ("pass_and_stop", "grade passes with a valid stop"),
+            ("independent_pass_and_stop", "independent passes with a valid stop"),
         ):
             outcome = item["vs_parent"]["outcomes"].get(metric)
             if (
@@ -416,7 +608,9 @@ def review(stage, plan, ambiguous, root, out, scratch, limits):
     result.update(completed=not subset, report=f"{folder}/report.json")
     result["checks"] += describe(report)
     if stage == "pairs":
-        result["answer_diversity"] = {k: v["diversity"] for k, v in paths.items()}
+        result["answer_diversity"] = {
+            k: v["diversity"] for k, v in paths.items() if k != "prior"
+        }
         for k, v in paths.items():
             for branch, d in v["diversity"].items():
                 if d["most_frequent"] > 1:
@@ -425,6 +619,10 @@ def review(stage, plan, ambiguous, root, out, scratch, limits):
                     )
     if stage == "pairs" and "heldout" not in paths:
         gaps.append("Cross-split overlap needs a separate development pair export.")
+    if stage == "pairs" and "prior" not in paths:
+        gaps.append(
+            "If the parent had prior training on relevant prompts, locate its user turns or check overlap directly in the packed data."
+        )
     if stage == "compare":
         check_families(paths, plan, out, report, result)
         if len(report["analysis"]["checkpoints"]) == 1:
@@ -439,6 +637,23 @@ def review(stage, plan, ambiguous, root, out, scratch, limits):
             gaps.append(
                 "Generation only. Fixed-pair ranking needs scored sums and counts for both answers and matching counts on the frozen roster."
             )
+        if report["options"]["measure"] != "rank":
+            first = report["analysis"]["checkpoints"][0]["slices"]["all"]
+            if "visible_answers" not in first:
+                gaps.append(
+                    "Locate visible answers keyed by case to inspect unchanged grades and missing contrasts."
+                )
+            elif "matches_chosen" not in first["means"]:
+                gaps.append(
+                    "Locate both answer texts on the roster to check whether actual failures match the offered rejections."
+                )
+            if any(
+                c["slices"]["all"]["independent_checked"] < first["cases"]
+                for c in report["analysis"]["checkpoints"]
+            ):
+                gaps.append(
+                    "Independent correctness checks are incomplete. Test wrong answers that preserve the required format or signature and regrade changed answers, including stable passes."
+                )
     return result
 
 
@@ -537,6 +752,7 @@ def main():
             results[stage] = review(
                 stage, plan, ambiguous, root, out, Path(temp), limits
             )
+    compare_coverage(results, out)
     state = {
         "version": 1,
         "scope": args.scope,

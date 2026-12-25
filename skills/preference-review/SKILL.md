@@ -123,6 +123,24 @@ enough in both directions to establish cause and impact.
   metrics, evaluation and test coverage together where needed. Preserve valid
   variants. Avoid hiding failures through dropped cases, relaxed gates or
   regenerated snapshots.
+- **Handle coverage and grading findings as part of a requested repair.**
+  Inspect `compare/findings.jsonl` even with only a parent. For each material
+  finding, verify it against the raw example and live path. Record what you
+  fixed, what disproved it or the precise missing evidence or authorization. A
+  passing loss test leaves data and evaluation findings open.
+- Challenge the grader with a correct alternative and a wrong answer that
+  preserves the expected length, formatting or function signature. Verify facts
+  or behavior with an independent oracle. For code use only a trusted, isolated
+  verifier. Repair false passes and regrade the original outputs under both
+  rules when available.
+- When real failures are absent from the alternatives, first reproduce the
+  mismatch on dev. Create independent training examples of those failure types,
+  including short correct answers. Keep all evaluation prompts and answers out
+  of training. Check earlier training exposure using the parent release's user
+  turns, including those inside longer conversations. Verify replacements and
+  the actual packed output. Verify the label direction, isolation, shortcut
+  rates and counts through the production reader. Version changed data and
+  panels. Retain the original results and run the repaired comparison again.
 - Rerun the reproducer, a neighboring valid case and relevant integration
   suites. Check the result through a real caller. Use Section 12.3 to identify
   invalid descendants and the earliest clean restart point. Distinguish verified
