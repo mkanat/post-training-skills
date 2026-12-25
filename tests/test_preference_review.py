@@ -749,6 +749,190 @@ class AutomaticReviewTest(unittest.TestCase):
         self.assertEqual(after["coverage_summary"]["candidate_1"]["missing"], 0)
         self.assertEqual(after["coverage_summary"]["parent"], summaries["parent"])
 
+    def test_proposal_preserves_history_and_reuses_all_checkpoint_answers(self):
+        self.write(
+            "roster.jsonl",
+            {
+                "id": "q",
+                "group_id": "q",
+                "panel": "d",
+                "family": "notice",
+                "chosen": "A\nB",
+                "rejected": "A\nB\nB",
+            },
+        )
+        self.write(
+            "parent.jsonl", result("q", "initial", generated_text="A", passed=False)
+        )
+        self.write(
+            "candidate.jsonl",
+            result("q", "final", generated_text="A unrelated prose", passed=False),
+        )
+        train = {
+            "id": "p",
+            "family": "notice",
+            "prompt": "write",
+            "chosen": "First\nSecond",
+            "rejected": "First",
+        }
+        self.write("train.jsonl", train)
+        self.write("dev.jsonl", train | {"id": "held", "prompt": "new"})
+        self.write("sft.jsonl", {"prompt": "write"})
+        self.write("updates.jsonl", {"step": 1, "stepped": True, "pair_count": 1})
+        plan = self.write(
+            "plan.json",
+            {
+                "train": "train.jsonl",
+                "heldout": "dev.jsonl",
+                "prior": "sft.jsonl",
+                "roster": "roster.jsonl",
+                "parent": "parent.jsonl",
+                "candidates": ["candidate.jsonl"],
+                "updates": "updates.jsonl",
+                "options": {"pairs": {"expected_pairs": 1}},
+            },
+        )
+        self.write(
+            "proposed.jsonl",
+            train,
+            train
+            | {
+                "id": "p2",
+                "prompt": "new",
+                "chosen": "Left\nRight",
+                "rejected": "Left extra",
+            },
+        )
+        proposal = self.write(
+            "proposed-plan.json",
+            {"train": "proposed.jsonl", "options": {"pairs": {"expected_pairs": 2}}},
+        )
+        baseline = self.run_skill("--plan", plan)
+        after = self.run_skill("--plan", plan, "--proposal", proposal)
+        for stage in ("compare", "pairs", "updates"):
+            self.assertTrue(baseline[stage]["completed"], baseline[stage]["gaps"])
+            self.assertEqual(after[stage], baseline[stage])
+        check = after["proposal"]
+        self.assertTrue(check["completed"], check["gaps"])
+        self.assertEqual(set(check["inputs"]), {"train", "heldout"})
+        self.assertEqual(
+            check["inputs"]["heldout"], after["pairs"]["inputs"]["heldout"]
+        )
+        self.assertEqual(
+            self.data("proposal/pairs")["overlap"]["prompt"]["distinct_shared"], 1
+        )
+        self.assertEqual(
+            after["compare"]["coverage_summary"]["candidate_1"]["missing"], 1
+        )
+        self.assertEqual(check["coverage_summary"]["candidate_1"]["missing"], 0)
+        self.assertEqual(check["coverage_summary"]["parent"]["missing"], 0)
+        self.assertIn("proposed pairs", " ".join(check["checks"]))
+        self.assertEqual(self.run_skill("--plan", self.out / "plan.json"), after)
+        self.write("proposed.jsonl", train)
+        partial = self.run_skill("--plan", plan, "--proposal", proposal)
+        self.assertFalse(partial["proposal"]["completed"])
+        self.assertNotIn("coverage_summary", partial["proposal"])
+        self.assertEqual(partial["compare"], baseline["compare"])
+
+    def test_independent_grades_can_reveal_a_gap_and_clear_a_false_alarm(self):
+        roster = {
+            "group_id": "case",
+            "panel": "d",
+            "family": "notice",
+            "chosen_tokens": 1,
+            "rejected_tokens": 2,
+            "chosen": "A\nB",
+            "rejected": "A\nB\nB",
+        }
+        self.write("roster.jsonl", roster | {"id": "p"}, roster | {"id": "q"})
+        self.write(
+            "parent.jsonl",
+            result(
+                "p", "model", generated_text="A", passed=True, independent_passed=False
+            ),
+            result(
+                "q",
+                "model",
+                generated_text="A\nB\nB",
+                passed=False,
+                independent_passed=True,
+            ),
+        )
+        row = {
+            "id": "1",
+            "family": "notice",
+            "prompt": "request",
+            "chosen": "First\nSecond",
+            "rejected": "First\nSecond\nSecond",
+        }
+        self.write("train.jsonl", row)
+        self.write("revised.jsonl", row | {"rejected": "First"})
+        plan = self.write(
+            "plan.json",
+            {
+                "train": "train.jsonl",
+                "roster": "roster.jsonl",
+                "parent": "parent.jsonl",
+                "proposal": {"train": "revised.jsonl"},
+            },
+        )
+        stages = self.run_skill("--plan", plan)
+        history = stages["compare"]
+        proposed = stages["proposal"]
+        self.assertEqual(history["coverage_summary"]["parent"]["missing"], 0)
+        self.assertEqual(
+            history["regraded"]["coverage_summary"]["parent"]["missing"], 1
+        )
+        self.assertEqual(proposed["coverage_summary"]["parent"]["missing"], 1)
+        self.assertEqual(
+            proposed["regraded"]["coverage_summary"]["parent"]["missing"], 0
+        )
+        self.assertEqual(
+            {r["pattern"] for r in history["regraded"]["coverage"]}, {"prefix"}
+        )
+        self.assertIn("Independent grades", (self.out / "summary.md").read_text())
+        checks = [
+            json.loads(line)
+            for line in (self.out / "compare-regraded/findings.jsonl")
+            .read_text()
+            .splitlines()
+        ]
+        self.assertIn("unrepresented_prefix", checks[0]["flags"])
+        self.assertIn("rejection_passed", checks[1]["flags"])
+        self.write(
+            "parent.jsonl",
+            result(
+                "p", "model", generated_text="A", passed=True, independent_passed=False
+            ),
+            result("q", "model", generated_text="A\nB\nB", passed=False),
+        )
+        partial = self.run_skill("--plan", plan)
+        self.assertNotIn("regraded", partial["compare"])
+        self.assertNotIn("regraded", partial["proposal"])
+
+    def test_proposals_do_not_guess_training_history_or_override_results(self):
+        plan = self.write("plan.json", {})
+        change = self.write(
+            "proposal.json", {"train": "new.jsonl", "parent": "different.jsonl"}
+        )
+        self.run_skill("--proposal", change, error="--plan")
+        self.run_skill("--plan", plan, "--proposal", change, error="proposal")
+        self.write(
+            "proposal.json",
+            {"train": "new.jsonl", "options": {"compare": {"seed": 42}}},
+        )
+        self.run_skill("--plan", plan, "--proposal", change, error="proposal")
+        self.write("proposal.json", {"train": "new.jsonl"})
+        self.run_skill(
+            "--plan", plan, "--proposal", change, "--scope", "updates", error="scope"
+        )
+        self.write("new.jsonl", pair())
+        checked = self.run_skill("--plan", plan, "--proposal", change)
+        self.assertFalse(checked["pairs"]["completed"])
+        self.assertTrue(checked["proposal"]["completed"])
+        self.assertNotIn("coverage_summary", checked["proposal"])
+        self.assertIn("generation", " ".join(checked["proposal"]["gaps"]))
+
     def test_no_matching_training_slice_surfaces_without_guessing_role_alignment(self):
         self.write("train.jsonl", pair() | dict(family="known"))
         self.write(

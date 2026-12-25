@@ -117,14 +117,42 @@ mapping. Novel tasks may be held out by design.
 For a repair, verify the problem, add the missing controls or training contrasts
 in the project's own pipeline, and run a new private review. Compare the
 original and repaired artifacts and keep both. Check for gaps that appear only
-at a later checkpoint or on a different compatible dev panel. For each distinct
-run and protocol, copy the verified plan privately. Keep its roster, parent,
-candidates and held-out inputs fixed. Bind `train` to the proposed examples and
-remove `updates`, `schedule`, the old `prior` and obsolete options. Adjust the
-expected pair count. Rerun the ordinary review with that plan and check every
-role in `coverage_summary`. This tests coverage of prior failures. Only the
-original training inputs can establish historical exposure. If the only question
-left requires new training, name that experiment and its cost separately.
+at a later checkpoint or on a different compatible dev panel.
+
+### Check a proposed repair
+
+For each distinct run and protocol, reuse its verified private plan. Give the
+revised training data its own small plan. For example, save the following as
+`proposal.json` with the actual relative path and count.
+
+```json
+{
+  "train": "repair/pairs.jsonl",
+  "options": { "pairs": { "expected_pairs": 2048 } }
+}
+```
+
+```sh
+python3 -B -E "$SKILL/scripts/review_preferences.py" --root "$DATA" \
+  --plan "$RUN/plan.json" --proposal "$PRIVATE/proposal.json"
+```
+
+The proposal accepts `train`, optional `prior` for the intended parent and
+optional `options.pairs`. Use the same bindings and path rules as the original
+plan. The check reuses the dev split and all available checkpoint answers. It
+keeps the historical updates, schedule and pair counts separate. Review
+`stages.proposal` alongside `stages.compare`. Check every role in
+`coverage_summary`, missing slices and the grouping field `by`. Counts across
+different groupings are not comparable. Read the overlap and label checks in
+`proposal/pairs` even if the original training data is unavailable.
+
+When independent grades cover every answer and disagree with recorded grades,
+the review repeats the failure analysis with those grades. Inspect
+`compare-regraded/findings.jsonl` and `regraded` within each applicable stage.
+Check both directions of disagreement. A partial regrade can only identify
+individual issues. No version of this check estimates the effect of training on
+the revised pairs. If that is the only question left, identify the experiment
+and its cost separately.
 
 ## Resolve gaps locally first
 

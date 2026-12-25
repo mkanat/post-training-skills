@@ -169,15 +169,24 @@ def readable_slice(label):
     return name if re.fullmatch(r"[\w .-]{1,64}", name) else "(see private report)"
 
 
-def compare_coverage(stages, out):
+def compare_coverage(stages, out, *, proposed=False, regraded=False):
     """Count observed failure patterns and training rejections separately on shared slices."""
-    pairs, comparison = stages.get("pairs", {}), stages.get("compare", {})
-    if not pairs.get("completed") or not comparison.get("completed"):
+    pairs = stages.get("proposal" if proposed else "pairs", {})
+    evidence = stages.get("compare", {})
+    if not pairs.get("completed") or not evidence.get("completed"):
         return
+    comparison = pairs if proposed else evidence
+    if regraded:
+        if "regraded" not in evidence:
+            return
+        evidence = evidence["regraded"]
+        comparison = comparison.setdefault("regraded", {"checks": []})
+    source = "proposed" if proposed else "supplied training"
+    dataset = "the proposed pairs" if proposed else "training"
     train = loads((out / pairs["report"]).read_text(encoding="utf-8"))["analysis"][
         "train"
     ]["slices"]
-    checkpoints = loads((out / comparison["report"]).read_text(encoding="utf-8"))[
+    checkpoints = loads((out / evidence["report"]).read_text(encoding="utf-8"))[
         "analysis"
     ]["checkpoints"]
     coverage = []
@@ -234,7 +243,7 @@ def compare_coverage(stages, out):
                 if count == 0 and (label != "all" or dimension is None):
                     location = "" if label == "all" else " in " + readable_slice(label)
                     comparison["checks"].append(
-                        f"{role}{location} failed in {failures} {'case' if failures == 1 else 'cases'} involving {error}. The same text pattern appears in 0/{total} supplied training rejections. Verify coverage and build independent training examples if missing."
+                        f"{role}{location} failed in {failures} {'case' if failures == 1 else 'cases'} involving {error}. The same text pattern appears in 0/{total} {source} rejections. Verify coverage and build independent training examples if missing."
                     )
         if examined:
             unit = dimension.rstrip("/") if dimension else "overall"
@@ -247,7 +256,7 @@ def compare_coverage(stages, out):
                 else "across all tasks, without shared task labels"
             )
             comparison["checks"].append(
-                f"{role} had a matching rejection in training for {matched}/{examined} observed failure patterns {scope}. "
+                f"{role} had a matching rejection in {dataset} for {matched}/{examined} observed failure patterns {scope}. "
                 "A text match can still miss the underlying error. Check meaning and frequency separately."
             )
     if coverage:
@@ -261,7 +270,7 @@ def compare_coverage(stages, out):
             label = row["slice"]
             comparison["checks"].append(
                 f"{role} failed on {row['failed_generations']}/{row['cases']} generations in "
-                f"{label.partition('/')[0]} {readable_slice(label)}. No supplied training pairs carry that label. "
+                f"{label.partition('/')[0]} {readable_slice(label)}. No {source} pairs carry that label. "
                 "Check label mappings and whether these tasks should be held out."
             )
 
@@ -534,6 +543,43 @@ def check_families(paths, plan, out, report, result):
                 )
 
 
+def check_regrades(paths, plan, out, report, result):
+    """Rebuild findings on the same answers when complete independent grades differ."""
+    groups = [c["slices"]["all"] for c in report["analysis"]["checkpoints"]]
+    if not all("independent_pass_and_stop" in g["means"] for g in groups):
+        return
+    if not any(g.get("review_flags", {}).get("grader_disagreement") for g in groups):
+        return
+    regraded = paths.copy()
+    for key, info in paths.items():
+        if key != "parent" and not key.startswith("candidate_"):
+            continue
+        original = info["file"]
+        updated = original.with_suffix(".regraded.jsonl")
+        with (
+            original.open(encoding="utf-8") as source,
+            updated.open("x", encoding="utf-8") as target,
+        ):
+            for line in source:
+                row = loads(line)
+                row["passed"] = row.pop("independent_passed")
+                print(json.dumps(row, allow_nan=False), file=target)
+        regraded[key] = dict(info, file=updated)
+    # Uncertainty intervals for the independent grades already appear in the original reports.
+    params = plan.get("options", {}).get("compare", {}) | {"resamples": 0}
+    findings = execute(
+        "compare", regraded, {"options": {"compare": params}}, out / "compare-regraded"
+    )
+    checks = []
+    for cp in findings["analysis"]["checkpoints"]:
+        role = cp["role"].replace("_", " ").capitalize()
+        checks.extend(
+            line.replace("compare/findings.jsonl", "compare-regraded/findings.jsonl")
+            for line in generation_checks(cp, role)
+        )
+    result["regraded"] = {"report": "compare-regraded/report.json", "checks": checks}
+
+
 def review(stage, plan, ambiguous, root, out, scratch, limits):
     result = {"completed": False, "inputs": {}, "checks": [], "gaps": []}
     gaps = result["gaps"]
@@ -643,6 +689,8 @@ def review(stage, plan, ambiguous, root, out, scratch, limits):
         )
     if stage == "compare":
         check_families(paths, plan, out, report, result)
+        if result["completed"]:
+            check_regrades(paths, plan, out, report, result)
         if len(report["analysis"]["checkpoints"]) == 1:
             gaps.append(
                 "Parent screen only. Locate comparable results for a later checkpoint to measure change."
@@ -673,6 +721,45 @@ def review(stage, plan, ambiguous, root, out, scratch, limits):
                     "Independent correctness checks are incomplete. Test wrong answers that preserve the required format or signature and regrade changed answers, including stable passes."
                 )
     return result
+
+
+def check_proposal(plan, stages, root, out, scratch, limits):
+    """Recheck a proposed dataset without reassigning any checkpoint or update."""
+    trial = plan["proposal"].copy()
+    if "heldout" in plan:
+        trial["heldout"] = plan["heldout"]
+    folder = out / "proposal"
+    folder.mkdir(mode=0o700)
+    normalized = scratch / "proposal"
+    normalized.mkdir(mode=0o700)
+    result = review("pairs", trial, {}, root, folder, normalized, limits)
+    stages["proposal"] = result
+    if "report" in result:
+        result["report"] = "proposal/" + result["report"]
+    result["checks"].insert(
+        0,
+        "These proposed pairs are a separate coverage check. The historical training inputs and checkpoint results are unchanged.",
+    )
+    if "compare" not in stages:
+        return
+    if not stages["compare"]["completed"]:
+        result["gaps"].append(
+            "Matched generation evidence is needed to check coverage of observed failures."
+        )
+        return
+    expected = stages["pairs"]["inputs"].get("heldout")
+    if expected and expected != result["inputs"].get("heldout"):
+        result["completed"] = False
+        result["gaps"].append(
+            "Development inputs changed between checks. Verify the frozen files."
+        )
+        return
+    compare_coverage(stages, out, proposed=True)
+    compare_coverage(stages, out, proposed=True, regraded=True)
+    if result["completed"] and not result.get("coverage"):
+        result["checks"].append(
+            "No comparable text patterns were measured. Inspect generation evidence, grading and task labels before inferring coverage."
+        )
 
 
 def private_destination(root):
@@ -731,6 +818,11 @@ def main():
     cli.add_argument(
         "--plan", type=Path, help="Explicit JSON file bindings instead of discovery"
     )
+    cli.add_argument(
+        "--proposal",
+        type=Path,
+        help="Separate JSON training-pair plan to check against the same dev results",
+    )
     cli.add_argument("--scope", choices=["all", *STAGES], default="all")
     cli.add_argument(
         "--max-mib", type=int, default=64, help="Maximum input MiB per role"
@@ -744,10 +836,32 @@ def main():
         raise ValueError("need a project directory and positive input limits")
     stages = list(STAGES) if args.scope == "all" else [args.scope]
     hints, ambiguous = [], {}
+    if args.proposal and (not args.plan or "pairs" not in stages):
+        raise ValueError("--proposal requires --plan and scope all or pairs")
     if args.plan:
         plan = loads(args.plan.read_text(encoding="utf-8"))
-        if not isinstance(plan, dict) or set(plan) - set(ROLES) - {"options"}:
+        if not isinstance(plan, dict) or set(plan) - set(ROLES) - {
+            "options",
+            "proposal",
+        }:
             raise ValueError("unknown plan role")
+        if args.proposal:
+            if "proposal" in plan:
+                raise ValueError("choose one proposal")
+            plan["proposal"] = loads(args.proposal.read_text(encoding="utf-8"))
+        if "proposal" in plan:
+            trial = plan["proposal"]
+            if (
+                not isinstance(trial, dict)
+                or "train" not in trial
+                or set(trial) - {"train", "prior", "options"}
+                or not isinstance(trial.get("options", {}), dict)
+                or set(trial.get("options", {})) - {"pairs"}
+            ):
+                raise ValueError(
+                    "a proposal needs train and accepts only prior and pairs options"
+                )
+            options(trial, "pairs")
         params = plan.get("options", {})
         if not isinstance(params, dict) or set(params) - set(STAGES):
             raise ValueError("expected options by audit stage")
@@ -770,7 +884,10 @@ def main():
             results[stage] = review(
                 stage, plan, ambiguous, root, out, Path(temp), limits
             )
-    compare_coverage(results, out)
+        compare_coverage(results, out)
+        compare_coverage(results, out, regraded=True)
+        if "proposal" in plan and "pairs" in stages:
+            check_proposal(plan, results, root, out, Path(temp), limits)
     state = {
         "version": 1,
         "scope": args.scope,
@@ -818,6 +935,9 @@ def main():
         summary += [f"## {stage} • {status}", ""]
         summary += ["- " + s for s in details["checks"]]
         summary += ["- " + s.replace("\n", "\n  ") for s in details["gaps"]]
+        if details.get("regraded", {}).get("checks"):
+            summary += ["", "### Independent grades on these same answers", ""]
+            summary += ["- " + s for s in details["regraded"]["checks"]]
         summary.append("")
     summary += [
         "Verify the resolved inputs, label direction and grader before interpreting any result. This report makes no promotion decision."
