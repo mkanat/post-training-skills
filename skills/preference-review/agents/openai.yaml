@@ -2,5 +2,6 @@ interface:
   display_name: "Preference Training Review"
   short_description: "Audit preference data, training and generated quality"
   default_prompt:
-    "Use $preference-review to audit preference training and generated quality,
-    ask for missing evidence and verify the evaluations and tests."
+    "Use $preference-review to review this project. Find and analyze available
+    data, check training and generated quality, and ask only for missing
+    evidence."
