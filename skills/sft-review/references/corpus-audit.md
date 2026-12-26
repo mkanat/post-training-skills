@@ -185,9 +185,11 @@ corpus they describe.
   observed tool. Compare them to the full instruction, role and available
   interface. The scanner does not infer whether a simulation was intended.
 - Check `heldout_python_body` for exact shared Python programs, including
-  individual blocks inside longer explanations. Compare the prompts and inspect
-  whether the shared code is scored. Common implementations can coincide even
-  when tasks were written independently.
+  individual blocks inside longer explanations. The scanner removes the
+  indentation of the Markdown fence before checking syntax and comparing
+  programs. Compare the prompts and inspect whether the shared code is scored.
+  Common implementations can coincide even when tasks were written
+  independently.
 - Check for many prompts supervising the same answer. The scanner groups
   identical answers of at least 80 characters across ten or more training
   records and matching fenced Python bodies across five or more records. It

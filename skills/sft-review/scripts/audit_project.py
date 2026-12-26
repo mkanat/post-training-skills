@@ -43,7 +43,6 @@ _WORDS = re.compile(
     r'(?:use|include) (?:the word )?"([A-Za-z]+)" (at least|less than|exactly) (?:([0-9]{1,6}) times?|once)[.!]?',
     re.I,
 )
-_PYTHON = re.compile(r"\x60{3}(?:py|python3?)[ \t]*\r?\n(.*?)\x60{3}", re.I | re.S)
 
 
 def store(path, value):
@@ -95,11 +94,18 @@ def auto_rules(row, view):
                 "exactly": count == n,
             }[relation.lower()]
             rules["word_frequency"] = {"status": "pass" if ok else "fail"}
-    if (m := _PYTHON.fullmatch(answer.strip())) and answer.count("\x60\x60\x60") == 2:
+    fence = chr(96) * 3
+    stripped = answer.strip()
+    if (
+        stripped.startswith(fence)
+        and stripped.endswith(fence)
+        and stripped.count(fence) == 2
+        and (program := next(checks.python_blocks(answer), None)) is not None
+    ):
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SyntaxWarning)
-                ast.parse(m[1])
+                ast.parse(program)
         except (ValueError, SyntaxError):
             status = "fail"
         except RecursionError:

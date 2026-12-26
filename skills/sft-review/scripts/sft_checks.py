@@ -237,7 +237,10 @@ _ECHO = re.compile(
     r"|\b(?:copy|repeat|echo) (?:the |my )?(?:following |entire )?(?:prompt|text|request|passage)\b",
     re.IGNORECASE,
 )
-_PYTHON = re.compile(r"\x60{3}(?:py|python3?)[ \t]*\r?\n(.*?)\x60{3}", re.IGNORECASE | re.DOTALL)
+_PYTHON = re.compile(
+    r"(^[ \t]+)?\x60{3}(?:py|python3?)[ \t]*\r?\n(.*?)\x60{3}",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
 _DIVISION = re.compile(
     r"([+-]?\d{1,32})\s*[/÷]\s*([+-]?\d{1,32})\s*=\s*([+-]?\d{1,32}\.\d{1,32})\.?"
 )
@@ -293,6 +296,15 @@ def _inspect_requirements(user, text, flags):
             flags.add("apparent_invalid_raw_json")
 
 
+def python_blocks(text):
+    """Remove the opening fence's Markdown indentation, preserving Python indentation."""
+    for match in _PYTHON.finditer(text):
+        margin, source = match.groups()
+        if margin:
+            source = "\n".join(line.removeprefix(margin) for line in source.split("\n"))
+        yield source
+
+
 def _inspect_answer(user, answer, view):
     """These are review leads. Extractive tasks and exported variables can be intentional."""
     flags = view.flags
@@ -300,9 +312,9 @@ def _inspect_answer(user, answer, view):
     _inspect_requirements(user, text, flags)
     if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
         flags.add("prompt_contains_answer")
-    blocks = list(_PYTHON.finditer(text))
+    blocks = list(python_blocks(answer))
     for block in blocks:
-        if code := block[1].strip():
+        if code := block.rstrip().lstrip("\r\n"):
             view.keys.append(("python_body", digest(code), None))
     # Bound parsing only. Long or multi-block answers still count for overlap.
     if len(text) > 32_768 or len(blocks) != 1 or text.count(chr(96) * 3) != 2:
@@ -311,7 +323,7 @@ def _inspect_answer(user, answer, view):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(block[1])
+            tree = ast.parse(block)
             body = tree.body
     except (ValueError, SyntaxError, RecursionError, OverflowError):
         flags.add("python_parse_error")
@@ -324,7 +336,7 @@ def _inspect_answer(user, answer, view):
     if definitions and isinstance(body[-1], (ast.Assign, ast.AnnAssign)):
         flags.add("python_trailing_assignment")
     if body and body[-1].end_lineno:
-        suffix = re.split(r"\r\n?|\n", block[1])[body[-1].end_lineno :]
+        suffix = re.split(r"\r\n?|\n", block)[body[-1].end_lineno :]
         if _DEMO_TAIL.search("\n".join(suffix)):
             flags.add("python_trailing_demo")
     if _PRINT.search(user) and not any(

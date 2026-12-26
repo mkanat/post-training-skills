@@ -188,6 +188,32 @@ class ProjectAuditTest(unittest.TestCase):
             [i["member"] for i in load(out / "inputs.json")["inputs"]], ["train", "test"]
         )
 
+    def test_markdown_indentation_does_not_change_python_syntax_or_overlap(self):
+        out = self.tmp / "audit"
+        block = "```python\ndef inc(x):\n    return x + 1\n```"
+        nested = "\n".join("  " + line for line in block.splitlines())
+        rows = [
+            {"prompt": "Show one item.", "completion": "- Example:\n" + nested},
+            {"prompt": "Increment.", "completion": nested},
+            {"prompt": "Try again.", "completion": nested.replace("    return", "return")},
+            {"prompt": "One more.", "completion": nested.replace("def inc", "  def inc")},
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, rows)))
+        (self.data / "test.jsonl").write_bytes(line({"prompt": "Add one.", "completion": block}))
+        self.invoke("--out", out)
+        train = load(out / "scan/report.json")["train"]
+        self.assertEqual(train["reference_checks"]["python_ast"]["pass"], 1)
+        issues = {
+            entry["ref"]: entry["issues"]
+            for entry in map(json.loads, (out / "scan/findings.jsonl").read_text().splitlines())
+        }
+        for ref in ("1:1", "1:2"):
+            self.assertNotIn("python_parse_error", issues[ref])
+            self.assertEqual(issues[ref]["heldout_python_body"], "2:1")
+        for ref in ("1:3", "1:4"):
+            self.assertIn("fail.python_ast", issues[ref])
+            self.assertNotIn("heldout_python_body", issues[ref])
+
     def test_redacted_evidence_and_exit_status(self):
         out = self.tmp / "audit"
         row = {
