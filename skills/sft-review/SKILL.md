@@ -125,6 +125,10 @@ shared code, fixtures or cached artifacts could spread a defect.
   contract requires it. Repair the earliest responsible layer and affected
   consumers, including tests or evals. Preserve versioned historical scoring
   when needed. Never loosen a gate to hide a regression.
+- On a repaired corpus, use `--prior-review` with each available authorized
+  review of the earlier data. Check failed programs and other targets under new
+  prompts. Separate these regression checks from held-out overlap and a fresh
+  blind sample.
 - For rebuilds intended to reproduce the same data, use the
   [build comparison](scripts/compare_builds.py) in the automatic workflow. Check
   ordering, repeated records, scored targets and split membership.

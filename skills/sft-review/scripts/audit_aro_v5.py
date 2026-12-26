@@ -66,6 +66,8 @@ def scan(plan, out, views, verified, adapted, held, identity):
         "--label",
         "aro-v5-" + identity,
     ]
+    for previous in plan["prior_reviews"]:
+        cmd.extend(["--prior-review", previous])
     if plan["include_text"]:
         cmd.append("--include-text")
     code = subprocess.run(cmd, check=False).returncode
@@ -99,6 +101,7 @@ def run(args):
         "max_context": args.max_context,
         "spans": not args.skip_spans,
         "include_text": args.include_text,
+        "prior_reviews": [str(p.resolve(strict=True)) for p in args.prior_review],
     }
     expected = load(args.expect) if args.expect else None
     print("Checking source files, build integrity and scheduled prefix", flush=True)
@@ -180,6 +183,9 @@ def main():
         "--expect",
         type=Path,
         help="require identical inputs, options, code and artifacts to prior result.json",
+    )
+    parser.add_argument(
+        "--prior-review", type=Path, action="append", default=[], help="previous project review"
     )
     parser.add_argument("--workers", type=int, default=2, help="decoder worker processes")
     parser.add_argument(

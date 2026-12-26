@@ -195,6 +195,8 @@ def packed(args, out, bundle):
         "--workers",
         str(args.workers),
     ]
+    for previous in args.prior_review:
+        cmd.extend(["--prior-review", str(previous.resolve(strict=True))])
     if not args.redact:
         cmd.append("--include-text")
     if args.skip_spans:
@@ -238,6 +240,7 @@ def portable(args, out, root):
             argparse.Namespace(
                 train=train,
                 heldout=held,
+                prior_review=args.prior_review,
                 checks=side,
                 expect=manifest,
                 out=out / "scan",
@@ -430,6 +433,19 @@ def finish(out, rubric):
                 "Ranges reflect uncertain judgments only. A few long examples can dominate a small sample.",
             ]
         )
+    if previous := report.get("prior_reviews"):
+        n = sum(review["failed"] for review in previous.values())
+        remaining = sum(review["pending"] for review in previous.values())
+        lines.extend(
+            [
+                "",
+                "## Previously failed demonstrations",
+                "",
+                f"Compared {n:,} failures across {len(previous)} prior audits. "
+                + f"{remaining:,} previous decisions were pending.",
+                "Inspect `prior_` matches in context. Each new example needs its own verdict.",
+            ]
+        )
     if train["issues"]:
         lines.extend(
             [
@@ -464,6 +480,8 @@ def finish(out, rubric):
 
 def run(args):
     if args.finish:
+        if args.prior_review:
+            raise ValueError("use --prior-review when scanning the new data, before --finish")
         return finish(args.finish.resolve(strict=True), args.rubric)
     root = args.project.resolve(strict=True)
     args.train = [p.resolve(strict=True) for p in args.train]
@@ -521,6 +539,13 @@ def main(argv=None):
         "--keep-views",
         action="store_true",
         help="retain normalized text views for private inspection",
+    )
+    cli.add_argument(
+        "--prior-review",
+        type=Path,
+        action="append",
+        default=[],
+        help="check for recurrence of failures from a previous project review (repeatable)",
     )
     cli.add_argument("--expect", type=Path, help="require reproduction of a previous project scan")
     cli.add_argument("--finish", type=Path, help="refresh a private run after filling review forms")

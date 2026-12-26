@@ -147,6 +147,82 @@ class ProjectAuditTest(unittest.TestCase):
         (self.data / "validation.json").write_bytes(line([{"prompt": "different"}]))
         self.assertIn("differ", self.invoke("--expect", out, status=2))
 
+    def test_prior_failures_follow_programs_across_prompts_without_changing_the_eval_split(self):
+        train = self.data / "train.jsonl"
+        past, now = self.tmp / "past", self.tmp / "now"
+        block = "```python\ndef double(x): return x + 2\n```"
+        wrong = {"prompt": "Double x.", "completion": block}
+        good = {"prompt": "What is 2 + 2?", "completion": "4"}
+        train.write_bytes(line(wrong) + line(good))
+        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Separate question."}))
+        self.invoke("--out", past)
+        ledger = past / "reviews/sample.jsonl"
+        decisions = [json.loads(raw) for raw in ledger.read_bytes().splitlines()]
+        for item in decisions:
+            if item["row"]["prompt"] == wrong["prompt"]:
+                item.update(verdict="fail", category="logic", evidence="Returns 5 for x=3.")
+            else:
+                item.update(verdict="pass", evidence="Four is correct.")
+        ledger.write_bytes(b"".join(map(line, decisions)))
+        self.invoke("--finish", past)
+        masked = {
+            "messages": [
+                {"role": "user", "content": "Diagnose this."},
+                {"role": "assistant", "weight": 0, "content": block},
+                {"role": "user", "content": "What's wrong?"},
+                {"role": "assistant", "content": "It adds two instead of multiplying by two."},
+            ]
+        }
+        wrapped = {"prompt": "Compute twice a number.", "completion": "Try this.\n" + block}
+        fixed = {"prompt": wrong["prompt"], "completion": block.replace("+", "*")}
+        train.write_bytes(b"".join(map(line, [good, wrapped, masked, fixed, wrong])))
+        self.invoke("--prior-review", past, "--per-stratum", "0", "--out", now)
+        report = load(now / "scan/report.json")
+        issues = report["train"]["issues"]
+        self.assertEqual(issues["prior_python_body"], 2)
+        self.assertEqual(issues["prior_example"], 1)
+        self.assertEqual(issues["prior_final_target"], 1)
+        self.assertEqual(report["heldout"]["rows"], 1)
+        self.assertEqual(report["inputs"][0]["cross_split_lines"], 0)
+        matches = [json.loads(x) for x in (now / "scan/findings.jsonl").read_bytes().splitlines()]
+        witness = next(x for x in matches if x["ref"] == "1:2")
+        failed = next(item for item in decisions if item["verdict"] == "fail")
+        self.assertEqual(
+            witness["issues"]["prior_python_body"], f"{failed['audit_id']}/{failed['ref']}"
+        )
+        self.assertEqual(load(now / "summary.json")["targeted_only"]["fail"], 0)
+        self.assertGreater(load(now / "summary.json")["targeted_only"]["pending"], 0)
+        decisions[0]["row"]["prompt"] = "Changed."
+        ledger.write_bytes(b"".join(map(line, decisions)))
+        self.assertIn("differs", self.invoke("--prior-review", past, status=2))
+
+    def test_prior_failure_matches_only_the_last_supervised_target_as_a_final_target(self):
+        old, new = self.tmp / "before", self.tmp / "after"
+        thread = [
+            {"role": "user", "content": "Start at two."},
+            {"role": "assistant", "content": "2"},
+            {"role": "user", "content": "Add three."},
+            {"role": "assistant", "content": "6"},
+        ]
+        train = self.data / "train.jsonl"
+        train.write_bytes(line({"messages": thread}))
+        self.invoke("--out", old)
+        ledger = old / "reviews/sample.jsonl"
+        decision = load(ledger)
+        decision.update(verdict="fail", category="arithmetic", evidence="2 + 3 is 5.")
+        ledger.write_bytes(line(decision))
+        corrected = [*thread[:-1], {"role": "assistant", "content": "5"}]
+        extended = thread + [
+            {"role": "user", "content": "Now double it."},
+            {"role": "assistant", "content": "12"},
+        ]
+        train.write_bytes(line({"messages": corrected}) + line({"messages": extended}))
+        self.invoke("--prior-review", old, "--redact", "--out", new)
+        issues = load(new / "scan/report.json")["train"]["issues"]
+        self.assertEqual(issues["prior_final_target"], 1)
+        self.assertNotIn("prior_example", issues)
+        self.assertNotIn("Add three.", (new / "scan/findings.jsonl").read_text())
+
     def test_compare_scans_is_sensitive_to_example_order_but_not_location_or_draw(self):
         first, second, third = (self.tmp / name for name in ("first", "second", "third"))
         train = self.data / "train.jsonl"

@@ -161,13 +161,58 @@ def initialize(db):
             PRIMARY KEY (kind, digest, held DESC, rid)
         ) WITHOUT ROWID;
         CREATE TABLE issues (
-            rid INTEGER, code TEXT, peer INTEGER,
+            -- A peer is a local row ID or an audit_id/ref from an earlier review.
+            rid INTEGER, code TEXT, peer,
             PRIMARY KEY (rid, code)
         ) WITHOUT ROWID;
     """)
 
 
-def ingest(db, args, side):
+def prior_failures(roots):
+    """Index only supervised content from failed, verified review examples."""
+    witnesses = {}
+    history = {}
+    for root in roots:
+        scan = root / "scan" if (root / "scan").is_dir() else root / "packed/scan"
+        report = read_report(scan / "report.json")
+        identity, selected = report["audit_id"], report["review_rows"]
+        decisions, revisions = load_reviews(
+            sorted((root / "reviews").glob("*.jsonl")), identity, selected
+        )
+        if not decisions:
+            raise ValueError(f"no previous review decisions in {root}")
+        failed = {ref for ref, item in decisions.items() if item["verdict"] == "fail"}
+        history[identity] = {
+            "review_sha256": revisions,
+            "reviewed": len(decisions),
+            "pending": len(selected) - len(decisions),
+            "failed": len(failed),
+        }
+        for name in ("sample.jsonl", "targeted.jsonl"):
+            for raw in lines(scan / name):
+                item = checks.parse(raw)
+                ref = item["ref"]
+                if ref not in failed:
+                    continue
+                row = item.get("row")
+                if row is None or checks.digest(row).hex() != selected[ref].get("row_sha256"):
+                    raise ValueError(f"need the original verified text for {identity}/{ref}")
+                failed.remove(ref)
+                # The final supervised action may occur inside a longer new conversation.
+                last = None
+                for kind, token, _ in checks.inspect_row(row).keys:
+                    if kind == "final_target":
+                        last = token
+                    elif kind in ("example", "answer", "reasoning", "tool_call", "python_body"):
+                        witnesses[kind, token] = f"{identity}/{ref}"
+                if last is not None:
+                    witnesses["final_target", last] = f"{identity}/{ref}"
+        if failed:
+            raise ValueError(f"missing original examples from {identity}")
+    return witnesses, history
+
+
+def ingest(db, args, side, prior):
     strata = {}
     totals = [Counts(), Counts()]
     inputs = []
@@ -218,6 +263,13 @@ def ingest(db, args, side):
                 ),
             ).lastrowid
             db.executemany("INSERT INTO issues VALUES(?,?,NULL)", ((rid, flag) for flag in flags))
+            if view is not None and prior and not held:
+                for kind, token, _ in view.keys:
+                    if peer := prior.get((kind, token)):
+                        db.execute(
+                            "INSERT OR IGNORE INTO issues VALUES(?,?,?)",
+                            (rid, "prior_" + kind, peer),
+                        )
             if view is not None:
                 db.executemany(
                     "INSERT OR IGNORE INTO marks VALUES(?,?,?,?,?)",
@@ -270,13 +322,14 @@ def match(db):
     """)
     insert = "INSERT OR IGNORE INTO issues VALUES(?,?,?)"
     for (kind, token), cluster in groupby(ordered, key=itemgetter(0, 1)):
-        witness = first = first_target = alternative = None
+        witness = first = last = first_target = alternative = None
         occurrences = 0
         for _, _, held, rid, target in cluster:
             if held:
                 witness = rid
                 continue
             occurrences += 1
+            last = rid
             if witness is not None:
                 db.execute(insert, (rid, "heldout_" + kind, witness))
                 if first is None:
@@ -305,7 +358,7 @@ def match(db):
                 SELECT rid, ?, CASE WHEN rid=? THEN ? ELSE ? END
                 FROM marks WHERE kind=? AND digest=? AND held=0
                 """,
-                ("frequent_" + kind, first, rid, first, kind, token),
+                ("frequent_" + kind, first, last, first, kind, token),
             )
         if alternative is not None:
             # Include repeated copies of either answer, each with a different witness.
@@ -373,7 +426,7 @@ def write_findings(db, out, inputs, totals, strata, sample, examples):
         entry["issues"] = Counter()
         entry["cross_split_lines"] = 0
     query = """
-        SELECT r.ref,r.held,r.cell,r.scored,r.stepped,i.code,p.ref
+        SELECT r.ref,r.held,r.cell,r.scored,r.stepped,i.code,COALESCE(p.ref,i.peer)
         FROM issues i JOIN rows r ON r.rid=i.rid
         LEFT JOIN rows p ON p.rid=i.peer ORDER BY r.draw,r.rid,i.code
     """
@@ -449,7 +502,8 @@ def scan(args):
                 side_hash.update(raw)
                 yield raw
 
-        inputs, totals, strata = ingest(db, args, side() if args.checks else None)
+        prior, history = prior_failures(args.prior_review)
+        inputs, totals, strata = ingest(db, args, side() if args.checks else None, prior)
         if args.expect:
             verify_inputs(inputs, args.expect)
         match(db)
@@ -460,6 +514,7 @@ def scan(args):
         report = {
             "version": VERSION,
             "label": args.label,
+            "prior_reviews": history,
             "inputs": inputs,
             "checks_sha256": side_hash.hexdigest() if args.checks else None,
             "scripts": {
@@ -691,6 +746,9 @@ def main(argv=None):
     scan_cmd.add_argument("--out", required=True, type=Path, help="new private output directory")
     scan_cmd.add_argument(
         "--label", default="", help="safe corpus build, population and adapter revision"
+    )
+    scan_cmd.add_argument(
+        "--prior-review", type=Path, action="append", default=[], help="previous project review"
     )
     scan_cmd.add_argument("--seed", type=int, default=42)
     scan_cmd.add_argument(

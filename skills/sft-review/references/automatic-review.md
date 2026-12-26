@@ -89,6 +89,36 @@ Use `--expect PRIOR_DIRECTORY` to verify a replay with identical paths, file
 bytes, options and implementation. Leave an old review intact when inputs or
 code change.
 
+## Check for recurring failures
+
+For a repaired dataset, locate the earlier project audit directories from the
+review records. Include each authorized directory in the **new** scan with
+`--prior-review`. This works with the portable and packed readers. Keep the same
+input, reader and sampling options you would otherwise use for that scan.
+
+```sh
+python3 -B -E "$SKILL/scripts/audit_project.py" "$dataset" \
+  --prior-review "$first" --prior-review "$second"
+```
+
+The scanner verifies the previous decisions and selected examples against their
+original report. It compares only confirmed failures. It records decision hashes
+and counts in `prior_reviews` and reports any pending earlier decisions. If a
+previous review was redacted, recover the verified examples from the authorized
+input before comparing. Do not infer a failed example's content from the
+reviewer's explanation.
+
+Inspect `prior_` findings after the blind review. Each includes one earlier
+`audit_id/shard:line` reference. Check complete examples, the last supervised
+action in its original context, long answers, reasoning, tool calls and fenced
+Python programs. A previous final action can be an intermediate step in a longer
+conversation. A shared tool call may return different results. Verify the actual
+error before changing admission. Matches do not add evaluation rows or assign
+new verdicts. Rewritten errors may escape exact matching. Preserve a fresh
+sample for measuring residual error.
+
+## Compare independent builds
+
 If two builds should be reproducible, compare independent outputs. An existing
 release reused from cache cannot test the producer a second time. Run
 [compare_builds.py](../scripts/compare_builds.py) on two completed project scan
