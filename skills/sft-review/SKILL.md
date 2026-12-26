@@ -118,9 +118,12 @@ shared code, fixtures or cached artifacts could spread a defect.
   counterexample or concrete code trace. Distinguish design risks and untested
   hypotheses from defects. Avoid prescribing a masking policy, hyperparameter or
   architecture without evidence.
-- Reproduce the failure when feasible. Add a focused regression with an
-  independent oracle and a neighboring valid case. Repair the earliest
-  responsible layer and affected consumers, including tests or evals. Preserve
+- Reproduce the failure when feasible. Test the observable result with an
+  independent oracle, a failing example and a neighboring valid case. Check
+  that the test would fail with the defect present. Avoid assertions about
+  implementation details. Add validation only where a concrete failure or
+  contract requires it. Repair the earliest responsible layer and affected
+  consumers, including tests or evals. Preserve
   versioned historical scoring when needed. Never loosen a gate to hide a
   regression.
 - Rerun the focused check and relevant integration tests. Verify actual

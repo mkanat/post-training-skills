@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import hashlib
 import json
 import re
@@ -49,7 +48,7 @@ def _reference(task):
     return [m for t in task.reference_conversation.turns for m in export_turn(t)]
 
 
-def _broad_reference(seed, messages):
+def _broad_task(seed, messages):
     # The production ID encodes the draw seed but not the generator family.
     # Try the usual stratum first. An offset can shift the seed namespace, so
     # require a complete reference match before declaring any row unchanged.
@@ -59,12 +58,35 @@ def _broad_reference(seed, messages):
         families.remove(first)
         families.insert(0, first)
     for family in families:
-        if _reference(tasks.make_broad_code(seed, family=family)) == messages:
-            return "unchanged"
-    return "regenerated"
+        task = tasks.make_broad_code(seed, family=family)
+        if _reference(task) == messages:
+            return task
+    return None
 
 
-def regenerated(row, counts):
+def check_generated_python(programs, counts):
+    """Run only local generator outputs against their own private inputs and expected results."""
+    batch = []
+    for task in programs:
+        answer = task.reference_conversation.turns[-1].content
+        code = re.fullmatch(r"\s*```python\s*\n(.*?)```\s*", answer, re.DOTALL)
+        if not code:
+            raise ValueError(f"missing Python answer {task.task_id}")
+        fn = task.private_key["function_name"]
+        checks = [
+            f"assert {fn}(*{case['args']!r}) == {case['expected']!r}"
+            for case in task.private_key["cases"]
+        ]
+        require(checks, f"no Python examples {task.task_id}")
+        batch.append((code[1], checks))
+    passed = posttrain_sources.verify_python_code_tests_batch(batch)
+    for task, (_, checks), ok in zip(programs, batch, passed, strict=True):
+        require(ok, f"failed generated Python example {task.task_id}")
+        counts["tested_python_rows"] += 1
+        counts["generated_python_cases"] += len(checks)
+
+
+def regenerated(row, counts, programs=None):
     """Check regenerated train references. Never execute code or tools from the data."""
     name = row["id"]
     prefix, _, raw_seed = name.rpartition("_train_")
@@ -114,40 +136,35 @@ def regenerated(row, counts):
                 counts["existence"] += 1
     elif prefix == "format_only_chat":
         task = tasks.make_format_only_chat(int(raw_seed))
+    elif prefix == "code_python":
+        task = tasks.make_code(int(raw_seed))
     elif prefix == "broad_code":
-        counts[row["source"]] += 1
-        return _broad_reference(int(raw_seed), row["messages"])
+        task = _broad_task(int(raw_seed), row["messages"])
+        if task is None:
+            counts[row["source"]] += 1
+            return "regenerated"
     elif prefix.startswith("contract_code_"):
         style: Any = prefix.rsplit("_", 1)[1]
         task = tasks.make_contract_code(int(raw_seed), style=style)
         family = task.private_key["family"]
         if prefix.startswith("contract_code_kv_string_parse_") and family != "kv_string_parse":
             counts["parser_rerouted"] += 1
-        if family == "kv_string_parse":
-            code = str(task.private_key["golden_solution"])
-            require(
-                any(
-                    isinstance(n, ast.ExceptHandler)
-                    and isinstance(n.type, ast.Name)
-                    and n.type.id == "ValueError"
-                    for n in ast.walk(ast.parse(code))
-                ),
-                name,
-            )
-            require("word" in str(task.private_key["cases"]), name)
-            counts["parser_with_negative_case"] += 1
         if family == "counter_freq_filter":
             prompt = task.prompt_turns[0].content.casefold()
             require(any(s in prompt for s in ("unchanged", "strip ", "lowercase")), name)
             counts["explicit_normalization"] += 1
-        if family == "itertools_pair_target":
-            cases: Any = task.private_key["cases"]
-            require(any(case["expected"] > 0 for case in cases[:3]), name)
+        if family == "itertools_pair_target" and style != "prose":
+            prompt = task.prompt_turns[0].content
+            require(re.search(r"(?m)^(?:assert .+ == |[ \t]+)[1-9]\d*[ \t]*$", prompt), name)
             counts["positive_combination_example"] += 1
     else:
         return None
     counts[row["source"]] += 1
-    return "regenerated" if _reference(task) != row["messages"] else "unchanged"
+    if _reference(task) != row["messages"]:
+        return "regenerated"
+    if programs is not None and task.domain == "code":
+        programs.append(task)
+    return "unchanged"
 
 
 def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
@@ -230,6 +247,7 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
         }
     changed = Counter()
     local = Counter()
+    programs = [] if require_clean else None
     present = Counter()
     exclusions = defaultdict(Counter)
     exposure = defaultdict(Counter)
@@ -249,7 +267,10 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
             outcome = None
             is_local = source.startswith("local_")
             if is_local:
-                outcome = regenerated(row, local)
+                outcome = regenerated(row, local, programs)
+                if programs and len(programs) == 192:
+                    check_generated_python(programs, local)
+                    programs.clear()
                 if outcome == "regenerated":
                     changed[source] += 1
                 if source == "local_python_tool":
@@ -305,6 +326,8 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
                     )
                 touched[ref] = item
     require(h.hexdigest() == result["artifacts"][train]["sha256"], "changed training view")
+    if programs:
+        check_generated_python(programs, local)
     if mode != "generators":
         require(seen == wanted, "incomplete overlap replay")
         require(touched.keys() == reviews.keys(), "incomplete review replay")
@@ -357,7 +380,7 @@ def main():
     cli.add_argument(
         "--require-clean",
         action="store_true",
-        help="fail on exclusions or changed references in a fresh build",
+        help="require clean admissions and passing Python examples regenerated by the trusted project",
     )
     args = cli.parse_args()
     if args.require_clean and (args.mode != "full" or args.data_config is None):

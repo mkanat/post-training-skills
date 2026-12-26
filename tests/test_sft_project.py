@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts/audit_project.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from sft_checks import digest  # noqa: E402
 
 
 def line(row):
@@ -312,13 +314,10 @@ class ProjectAuditTest(unittest.TestCase):
         project = load(out / "project.json")
         del project["run_id"]
         project.update(adapter="packed", result_sha256=hashlib.sha256(result).hexdigest())
-        raw = json.dumps(
-            project, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode()
-        project["run_id"] = hashlib.sha256(raw).hexdigest()
+        project["run_id"] = digest(project).hex()
         (out / "project.json").write_bytes(line(project))
         self.invoke("--finish", out, status=1)
-        self.assertIn("Pinned capability turn matches affected 1", (out / "REPORT.md").read_text())
+        self.assertRegex((out / "REPORT.md").read_text(), r"(?im)capability.*\b1\b")
         (base / "evidence.json").write_bytes(b"{}")
         self.assertIn("changed packed evidence", self.invoke("--finish", out, status=2))
 

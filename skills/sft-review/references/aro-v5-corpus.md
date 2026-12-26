@@ -238,7 +238,13 @@ changes. The replay reports retired imports separately and checks intermediate
 Python tool failures. The independent scan also flags incompatible seasons,
 incorrect fret care and missing punctuation after requested paragraph openers.
 For a newly built corpus run the full replay with `--require-clean` and the
-actual data config. It fails on any exclusion or generator mismatch. When
+actual data config. It fails on any exclusion or generator mismatch. For
+each matching basic, broad or contract Python reference it also runs the
+answer rebuilt by the trusted local generator against its private examples
+in the project's batch verifier. It reports `local.tested_python_rows` and
+`local.generated_python_cases`. The executable text and cases come only from
+the trusted generator. These checks establish consistency with the example
+outputs. Review the user-visible contract and the oracle separately. When
 panels are pinned, it checks the archived raw file hashes and decoded views
 and replays the turn checks across every source. For
 strict imported Python builds it also checks the active policy, recounts

@@ -64,7 +64,10 @@ class BundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clearance"):
                 bundle.verify_panel_pins(receipt, root, 8)
             index = overlap.panel_index(held, pins, result=result)
-            self.assertEqual(len(index), 4)
+            self.assertEqual(
+                overlap.panel_hits(index, [{"role": "assistant", "reasoning": thought}]),
+                ["capability_assistant"],
+            )
             self.assertEqual(
                 overlap.panel_hits(
                     index,
@@ -564,10 +567,12 @@ class PackedFixtureTest(unittest.TestCase):
 
         from aro.data import posttrain_tasks as tasks
         from aro_v5.decode import export_turn
-        from check_aro_repairs import regenerated
+        from check_aro_repairs import check_generated_python, regenerated
 
         counts = Counter()
+        programs = []
         for source, task in (
+            ("local_code", tasks.make_code(4)),
             ("local_format_chat", tasks.make_format_only_chat(1100316)),
             ("local_code_broad", tasks.make_broad_code(1400588, family=0)),
             ("local_code_broad", tasks.make_broad_code(100, family=14)),
@@ -577,9 +582,32 @@ class PackedFixtureTest(unittest.TestCase):
                 self.fail("missing reference")
             messages = [m for t in task.reference_conversation.turns for m in export_turn(t)]
             row = {"source": source, "id": task.task_id, "messages": messages}
-            self.assertEqual(regenerated(row, counts), "unchanged")
-            self.assertEqual(regenerated({**row, "messages": messages[:-1]}, counts), "regenerated")
-        self.assertEqual(counts["local_code_broad"], 4)
+            self.assertEqual(regenerated(row, counts, programs), "unchanged")
+            edited = messages[:-1] + [
+                {"role": "assistant", "content": "```python\nraise Exception()\n```"}
+            ]
+            self.assertEqual(
+                regenerated({**row, "messages": edited}, counts, programs), "regenerated"
+            )
+        check_generated_python(programs, counts)
+        self.assertEqual(counts["tested_python_rows"], 4)
+
+    def test_incorrect_generated_answer_fails_its_private_examples(self):
+        from collections import Counter
+        from dataclasses import replace
+
+        from aro.data.chat_format import ChatConversation, ChatTurn
+        from aro.data.posttrain_tasks import make_code
+        from check_aro_repairs import check_generated_python
+
+        task = make_code(4)
+        name = task.private_key["function_name"]
+        wrong = ChatTurn("assistant", f"```python\ndef {name}(*args): return object()\n```")
+        invalid = replace(
+            task, reference_conversation=ChatConversation((*task.prompt_turns, wrong))
+        )
+        with self.assertRaisesRegex(ValueError, task.task_id):
+            check_generated_python([task, invalid], Counter())
 
     def test_failed_python_call_is_visible_even_after_recovery(self):
         from aro.data.posttrain_tasks import make_python_tool_task
