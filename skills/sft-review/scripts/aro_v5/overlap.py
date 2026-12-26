@@ -3,15 +3,68 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import struct
 import subprocess
 import tempfile
+import unicodedata
 from array import array
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .bundle import pack, require, rows
+from .bundle import PANEL_FILES, pack, require, rows, sha
+
+
+def turn_keys(messages):
+    """Check decoded examples independently of the producer's token-boundary parser."""
+    suffix = " think carefully inside a think block before giving your final answer."
+    for message in messages:
+        role = message["role"]
+        if role not in ("user", "assistant"):
+            continue
+        for field in ("content", "reasoning"):
+            text = message.get(field)
+            if text:
+                norm = " ".join(unicodedata.normalize("NFKC", text).lower().split()).removesuffix(
+                    suffix
+                )
+                if len(norm) >= (24 if role == "user" else 80):
+                    yield role, hashlib.sha256(norm.encode()).digest()
+        for call in message.get("tool_calls", []):
+            if call["arguments"]:
+                value = [call["name"], call["arguments"]]
+                raw = json.dumps(value, sort_keys=True, allow_nan=False).encode()
+                yield "tool_call", hashlib.sha256(raw).digest()
+
+
+def panel_index(directory, pins, *, result=None):
+    """Pin both raw panels and retained decoded views during historical replay."""
+    if not pins:
+        return set()
+    require(set(pins) == set(PANEL_FILES) and len(set(pins.values())) == 2, "capability panel pair")
+    keys = set()
+    for name in PANEL_FILES:
+        path = directory / name
+        if result is not None:
+            require(
+                result["inputs"][f"b01_eval/{name}"]["sha256"] == pins[name],
+                f"different raw panel {name}",
+            )
+            require(
+                sha(path) == result["artifacts"][f"views/held/{name}"]["sha256"],
+                f"changed decoded panel {name}",
+            )
+        panel = {key for row in rows(path) for key in turn_keys(row.get("messages", []))}
+        require(panel, f"no decoded capability turns in {name}")
+        keys.update(panel)
+    return keys
+
+
+def panel_hits(index, messages):
+    if not index:
+        return []
+    return sorted({f"capability_{key[0]}" for key in turn_keys(messages) if key in index})
 
 
 def keys(ids, header):

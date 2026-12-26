@@ -158,7 +158,7 @@ def _wrong_type(value, spec):
     )
 
 
-def _check_call(call, declarations, view):
+def _check_call(call, declarations, view, *, compare):
     """Check the declared top level without resolving references or running a tool."""
     view.tool_calls += 1
     function = _function(call)
@@ -177,6 +177,9 @@ def _check_call(call, declarations, view):
     if not isinstance(args, dict):
         view.flags.add("invalid_tool_arguments")
         return name
+    if compare and args:
+        # Call IDs and surrounding tool schemas can change between exports.
+        view.keys.append(("tool_call", digest([name, args]), None))
     schema = declarations.get(name)
     if not isinstance(schema, dict):
         return name
@@ -197,7 +200,7 @@ def _check_call(call, declarations, view):
     return name
 
 
-def _observe_tools(message, pending, seen, declarations, view):
+def _observe_tools(message, pending, seen, declarations, view, *, compare):
     flags = view.flags
     if message["role"] in ("system", "developer") and message.get("tools") is not None:
         _declare(message["tools"], declarations, flags)
@@ -224,7 +227,7 @@ def _observe_tools(message, pending, seen, declarations, view):
         call_id = call["id"]
         if call_id in seen:
             flags.add("reused_call_id")
-        pending[call_id] = _check_call(call, declarations, view)
+        pending[call_id] = _check_call(call, declarations, view, compare=compare)
         seen.add(call_id)
 
 
@@ -240,20 +243,74 @@ _DIVISION = re.compile(
 )
 
 
-def _inspect_answer(user, answer, flags):
+_TOTAL_WORDS = re.compile(
+    r"\b(?:response|answer|email|essay|letter|output|last paragraph|final paragraph) "
+    r"(?:(?:that |which )?(?:is |has |contains |(?:must|should) (?:be|have|contain) ))"
+    r"(exactly|at most|no more than|at least|less than) (\d{1,5}) words?\b"
+    r"(?! (?:per|each|in|of)\b)",
+    re.IGNORECASE,
+)
+_RAW_JSON = re.compile(
+    r"\b(?:(?:entire|whole) (?:response|answer|output) (?:is |must be |should be )"
+    r"(?:formatted )?(?:in |as )?|(?:return|output|provide) only )(?:valid |raw )?json\b",
+    re.IGNORECASE,
+)
+_NO_TOOL = re.compile(
+    r"\bI(?: will|'ll|'ve| have| just) (?:also |now |already |successfully )?"
+    r"(?:send|sent|set|schedule[ds]?|book(?:ed)?)\b[^.!?\n]{0,48}"
+    r"\b(?:reminder|invitation|invite|meeting|appointment|email|reservation|flight)\b",
+    re.IGNORECASE,
+)
+_DEMO_TAIL = re.compile(
+    r"^\s*#\s*(?:test(?:ing|s)?|samples?|examples?|expected output|usage|print|driver)\b",
+    re.MULTILINE | re.IGNORECASE,
+)
+_PRINT = re.compile(
+    r"\boutput(?: format)?\s*:?\**\s*:?\s*(?:-\s*)?(?:the program (?:must|should) )?print\b",
+    re.IGNORECASE,
+)
+
+
+def _inspect_requirements(user, text, flags):
+    if "word" in user.lower():
+        for m in _TOTAL_WORDS.finditer(user):
+            scope = text
+            if "paragraph" in m[0].lower():
+                scope = re.split(r"\n\s*\n", text)[-1]
+            count, target = len(scope.split()), int(m[2])
+            if {
+                "exactly": count != target,
+                "at most": count > target,
+                "no more than": count > target,
+                "at least": count < target,
+                "less than": count >= target,
+            }[m[1].lower()]:
+                flags.add("apparent_word_count")
+    if "json" in user.lower() and _RAW_JSON.search(user):
+        try:
+            parse(text)
+        except InvalidRow:
+            flags.add("apparent_invalid_raw_json")
+
+
+def _inspect_answer(user, answer, view):
     """These are review leads. Extractive tasks and exported variables can be intentional."""
+    flags = view.flags
     text = answer.strip()
+    _inspect_requirements(user, text, flags)
     if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
         flags.add("prompt_contains_answer")
     if len(text) > 32_768 or text.count(chr(96) * 3) != 2:
         return
-    block = _PYTHON.fullmatch(text)
+    block = _PYTHON.search(text)
     if block is None:
         return
+    view.keys.append(("python_body", digest(block[1].strip()), None))
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
-            body = ast.parse(block[1]).body
+            tree = ast.parse(block[1])
+            body = tree.body
     except (ValueError, SyntaxError, RecursionError, OverflowError):
         flags.add("python_parse_error")
         return
@@ -264,6 +321,19 @@ def _inspect_answer(user, answer, flags):
         flags.add("python_redefined_name")
     if definitions and isinstance(body[-1], (ast.Assign, ast.AnnAssign)):
         flags.add("python_trailing_assignment")
+    if body and body[-1].end_lineno:
+        suffix = re.split(r"\r\n?|\n", block[1])[body[-1].end_lineno :]
+        if _DEMO_TAIL.search("\n".join(suffix)):
+            flags.add("python_trailing_demo")
+    if _PRINT.search(user) and not any(
+        isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "print")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "write")
+        )
+        for node in ast.walk(tree)
+    ):
+        flags.add("python_missing_print")
 
 
 def _failed_result(text):
@@ -370,7 +440,14 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
         supervised_result = (
             role == "tool" and supervised_call and isinstance(call_id, str) and call_id in pending
         )
-        _observe_tools(message, pending, seen, declarations, view)
+        _observe_tools(
+            message,
+            pending,
+            seen,
+            declarations,
+            view,
+            compare=heldout or message.get("weight", 1) == 1,
+        )
         text = message.get("content")
         if text is None and message.get("tool_calls"):
             text = ""
@@ -393,7 +470,18 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
         if role == "assistant":
             supervised_call = bool(weight and message.get("tool_calls"))
         if role == "assistant" and (heldout or weight):
-            _inspect_answer(last_user, text, view.flags)
+            _inspect_answer(last_user, text, view)
+            if (
+                not declarations
+                and not seen
+                and _NO_TOOL.search(text.replace("\u2019", "'"))
+                and not re.search(
+                    r"\b(?:pretend|draft|role[- ]?play|fictional|dialogue|story)\b",
+                    last_user,
+                    re.IGNORECASE,
+                )
+            ):
+                view.flags.add("external_action_without_tool")
             if not i:
                 view.flags.add("no_context")
             if not text.strip() and not message.get("tool_calls"):
@@ -410,6 +498,8 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
                 if "\ufffd" in rationale:
                     view.flags.add("replacement_character")
                 _inspect_text(rationale, view.flags)
+                if len(rationale.strip()) >= 80:
+                    view.keys.append(("reasoning", digest(_fold(rationale)), None))
             if i == len(messages) - 1 and not message.get("tool_calls"):
                 view.final = text
             answer = digest(visible)

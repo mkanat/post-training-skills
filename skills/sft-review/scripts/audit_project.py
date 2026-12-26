@@ -272,6 +272,26 @@ def verify(out, project):
     return base, report
 
 
+def packed_findings(base):
+    """Include independently checked packed-only exclusions in the project result."""
+    artifacts = checks.parse((base / "result.json").read_bytes())["artifacts"]
+
+    def read_verified(filename):
+        path = base / filename
+        if inputs.sha(path) != artifacts[filename]["sha256"]:
+            raise ValueError(f"changed packed evidence in {filename}")
+        return checks.parse(path.read_bytes())
+
+    verified = read_verified("verified.json")
+    probes = read_verified("evidence.json")["probes"]
+    counts = {"Frozen exclusions": probes.get("frozen_exclusion", {}).get("rows", 0)}
+    if verified.get("capability_panel_sha256"):
+        counts["Pinned capability turn matches"] = probes.get("capability_overlap", {}).get(
+            "rows", 0
+        )
+    return verified["absent_optional_splits"], counts
+
+
 def finish(out, rubric):
     project = checks.parse((out / "project.json").read_bytes())
     if (
@@ -322,16 +342,13 @@ def finish(out, rubric):
         gaps.append("No probability sample drawn.")
     if pending or uncertain:
         gaps.append(f"{pending:,} pending and {uncertain:,} uncertain semantic decisions.")
+    packed_counts = {}
     if project["adapter"] == "packed":
-        digest = checks.parse((base / "result.json").read_bytes())["artifacts"]["verified.json"][
-            "sha256"
-        ]
-        if inputs.sha(base / "verified.json") != digest:
-            raise ValueError("changed packed verification")
-        absent = checks.parse((base / "verified.json").read_bytes())["absent_optional_splits"]
+        absent, packed_counts = packed_findings(base)
         if absent:
             gaps.append(f"{len(absent)} optional splits missing.")
-    state = "incomplete" if gaps else ("findings" if flags or failures else "reviewed sample")
+    findings = bool(flags or failures or any(packed_counts.values()))
+    state = "incomplete" if gaps else ("findings" if findings else "reviewed sample")
     lines = [
         "# SFT corpus audit",
         "",
@@ -347,6 +364,10 @@ def finish(out, rubric):
         "## Coverage",
         "",
         *(f"- {g}" for g in gaps),
+        *(
+            f"- {k} affected {v:,} training record{'s' if v != 1 else ''}."
+            for k, v in packed_counts.items()
+        ),
         f"- Assistant actions under supervision total {train['assistant_turns']:,}.",
         f"- Scored token counts are available for {train['scored_tokens']['known_rows']:,} records. "
         f"Stepped token counts are available for {train['stepped_tokens']['known_rows']:,}.",
@@ -419,7 +440,7 @@ def finish(out, rubric):
     print(
         f"{state}. {flags} flagged, {failures} reviewed failures, {pending} pending. {out / 'REPORT.md'}"
     )
-    return int(bool(gaps or flags or failures))
+    return int(bool(gaps or findings))
 
 
 def run(args):

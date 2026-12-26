@@ -18,6 +18,7 @@ from .oracles import (
     tools,
     word_problem,
 )
+from .overlap import panel_hits, panel_index
 from .patterns import Templates, probes
 
 
@@ -138,6 +139,7 @@ def assess(r):
 def build(bundle, train, out, verified, expected_sha):
     """Keep discovery counts, independent checks and whole-record decisions distinct."""
     fps = set(load(bundle.build / "eval_exclusions.json")["fingerprints"])
+    panels = panel_index(train.parent / "held", verified.get("capability_panel_sha256"))
     file_hash = hashlib.sha256()
     stats = defaultdict(Counter)
     counts = defaultdict(Counter)
@@ -158,6 +160,10 @@ def build(bundle, train, out, verified, expected_sha):
             try:
                 tests, patterns = assess(r)
                 patterns.extend(probes(r))
+                hits = panel_hits(panels, r["messages"])
+                if hits:
+                    patterns.append("capability_overlap")
+                    patterns.extend(hits)
             except (
                 ArithmeticError,
                 IndexError,

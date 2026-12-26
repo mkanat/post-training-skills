@@ -69,6 +69,9 @@ from authorized sources. Explain the specific gap in the project's own terms.
 - Identify the population actually audited. Reconcile the roster, split,
   transformed targets and supervised exposure with the build and run. A manifest
   or reconstructed fixture alone cannot establish target quality.
+- Check held-out requests, answers, reasoning and tool calls across different
+  histories, schema descriptions and transport IDs. Trace matching spans to
+  scored tokens. Separate common phrases from meaningful shared targets.
 - Run independent checks on every applicable row. Review intermediate steps,
   actions and final answers separately. Distinguish a failed check from missing
   evidence, a heuristic flag and a confirmed defect.

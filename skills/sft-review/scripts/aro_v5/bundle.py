@@ -90,6 +90,27 @@ class Bundle:
         )
 
 
+PANEL_FILES = ("dev_capability.jsonl", "final_capability.jsonl")
+
+
+def verify_panel_pins(receipt, data, total_records):
+    """Historical recipes may omit the panels. A declared pair must be complete."""
+    pins = receipt["public_contamination"].get("capability_panel_sha256", {})
+    require(isinstance(pins, dict), "invalid capability panel pins")
+    if pins:
+        require(set(pins) == set(PANEL_FILES), "expected both capability panels")
+        for name in PANEL_FILES:
+            path = data / "b01_eval" / name
+            require(path.is_file() and sha(path) == pins[name], f"capability panel {name}")
+        require(len(set(pins.values())) == 2, "duplicate capability panels")
+        check = receipt["decoded_shard_public_clearance"]
+        require(
+            check.get("hits") == 0 and check.get("checked_sft_records") == total_records,
+            "incomplete capability clearance",
+        )
+    return pins
+
+
 def test_coverage(receipt, source_rows, source_tokens):
     """An execution claim must agree with packed rows and tokens, including the unscheduled tail."""
     verified = {}
@@ -104,7 +125,26 @@ def test_coverage(receipt, source_rows, source_tokens):
             and tokens == entry.get("scored_tokens") == source_tokens.get(name, 0),
             f"code test coverage disagrees with packed rows or tokens for {name}",
         )
-        verified[name] = {"rows": n, "scored_tokens": tokens}
+        counts = {"rows": n, "scored_tokens": tokens}
+        fields = (
+            "prompt_tested_rows",
+            "prompt_assertions",
+            "distinct_solutions",
+            "max_solution_repeats",
+        )
+        if any(k in entry for k in fields):
+            require(all(type(entry.get(k)) is int for k in fields), "invalid prompt-test counts")
+            samples, assertions, distinct, most = (entry[k] for k in fields)
+            require(
+                0 <= samples <= n
+                and samples <= assertions
+                and bool(samples) == bool(assertions)
+                and 1 <= most <= n
+                and distinct + most - 1 <= n <= distinct * most,
+                "impossible prompt-test or repetition counts",
+            )
+            counts.update({k: entry[k] for k in fields})
+        verified[name] = counts
     return verified
 
 
@@ -255,6 +295,7 @@ def verify(bundle):
         manifest=manifest_sha,
         data_config_sha256=receipt.get("data_config_sha256"),
         sft_build_policy=receipt.get("sft_build_policy"),
+        capability_panel_sha256=verify_panel_pins(receipt, data, manifest["total_records"]),
         exclusion_fingerprints=len(fps),
         tokenizer_entries=len(lengths),
         public_rows=suites,

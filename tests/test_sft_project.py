@@ -284,6 +284,44 @@ class ProjectAuditTest(unittest.TestCase):
         self.invoke("--out", out, site=True)
         self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 1)
 
+    def test_packed_exclusions_reach_the_final_report(self):
+        (self.data / "train.jsonl").write_bytes(line({"prompt": "Test", "completion": "It works."}))
+        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Other"}))
+        out = self.tmp / "audit"
+        self.invoke("--out", out)
+        sample = out / "reviews/sample.jsonl"
+        sample.write_bytes(line(dict(load(sample), verdict="pass", evidence="Valid test answer.")))
+        self.invoke("--finish", out, status=0)
+        base = out / "packed"
+        base.mkdir()
+        for name in ("scan", "checks.jsonl"):
+            (out / name).rename(base / name)
+        artifacts = {}
+        for name, value in (
+            (
+                "verified.json",
+                {"absent_optional_splits": [], "capability_panel_sha256": {"a": "1"}},
+            ),
+            ("evidence.json", {"probes": {"capability_overlap": {"rows": 1}}}),
+        ):
+            data = line(value)
+            (base / name).write_bytes(data)
+            artifacts[name] = {"sha256": hashlib.sha256(data).hexdigest()}
+        result = line({"artifacts": artifacts})
+        (base / "result.json").write_bytes(result)
+        project = load(out / "project.json")
+        del project["run_id"]
+        project.update(adapter="packed", result_sha256=hashlib.sha256(result).hexdigest())
+        raw = json.dumps(
+            project, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode()
+        project["run_id"] = hashlib.sha256(raw).hexdigest()
+        (out / "project.json").write_bytes(line(project))
+        self.invoke("--finish", out, status=1)
+        self.assertIn("Pinned capability turn matches affected 1", (out / "REPORT.md").read_text())
+        (base / "evidence.json").write_bytes(b"{}")
+        self.assertIn("changed packed evidence", self.invoke("--finish", out, status=2))
+
     def test_packed_discovery_does_not_import_or_run_local_code(self):
         bundle = self.project / "tmp" / "sample"
         build = bundle / "release"

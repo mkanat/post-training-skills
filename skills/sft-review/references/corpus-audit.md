@@ -153,7 +153,12 @@ corpus they describe.
   requires the held-out record to end with that action. For example, a held-out
   tool call and its entire context can appear at the start of a longer training
   conversation that continues with observations. `example` requires both
-  complete message sequences and tools to match. Compare the per-file `issues`
+  complete message sequences and tools to match. `tool_call` compares the name and
+  nonempty typed arguments even when transport IDs, schema descriptions and
+  history change. `reasoning` compares long normalized rationales. Both respect
+  training masks. Investigate shared requests and actions even if there are zero
+  complete matches. A common operation can be legitimate in many examples.
+  Compare the per-file `issues`
   and `cross_split_lines` in `inputs` to locate affected splits. Verify matches
   against actual token IDs and evaluation masks. Count shared scored positions
   separately from the size of the matching training records. Check
@@ -175,6 +180,15 @@ corpus they describe.
   correction. A type conflict may trace back to a broken schema. A well-typed
   call can still invent inputs the user never supplied. Audit unflagged controls
   too.
+- Inspect missing print calls, leftover demo comments, apparent word-count or
+  raw JSON violations, and promises to perform an external action with no
+  observed tool. Compare them to the full instruction, role and available
+  interface. The scanner does not infer whether a simulation was intended.
+- Check for many prompts supervising the same answer. The scanner groups
+  identical answers of at least 80 characters across ten or more training
+  records and matching single-fence Python bodies across five or more records.
+  These are leads, not admission thresholds. Check repetition after cleanup
+  and measure its effect on scored tokens before capping it.
 - `sample.jsonl` and `targeted.jsonl` are review forms. By default they contain
   references only. Read selected lines in place or explicitly add
   `--include-text` to copy entire selected training rows into the forms where

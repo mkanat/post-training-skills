@@ -151,7 +151,7 @@ def run(args):
         inputs == inventory(data.data) and code == provenance(design["spans"]),
         "inputs or code changed during audit",
     )
-    if checks["probes"].get("frozen_exclusion"):
+    if checks["probes"].get("frozen_exclusion") or checks["probes"].get("capability_overlap"):
         status = 1
     result = {
         **frozen,

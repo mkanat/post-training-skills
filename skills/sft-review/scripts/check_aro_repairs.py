@@ -16,9 +16,9 @@ from typing import Any
 
 import audit_corpus
 from aro.data import chat_format as wire
-from aro.data import posttrain_quality, posttrain_sources
+from aro.data import posttrain_data, posttrain_quality, posttrain_sources
 from aro.data import posttrain_tasks as tasks
-from aro_v5 import if_patterns, patterns
+from aro_v5 import if_patterns, overlap, patterns
 from aro_v5.bundle import load, require, rows, sha
 from aro_v5.decode import export_turn
 from aro_v5.if_patterns import rules
@@ -41,6 +41,27 @@ def conversation(messages):
             turns.append(wire.ChatTurn(role, m["content"], m.get("reasoning"), tools, calls))
     require([m for t in turns for m in export_turn(t)] == messages, "turn conversion mismatch")
     return wire.ChatConversation(tuple(turns), call_only=bool(turns[-1].tool_calls))
+
+
+def _reference(task):
+    if task.reference_conversation is None:
+        raise ValueError("missing reference")
+    return [m for t in task.reference_conversation.turns for m in export_turn(t)]
+
+
+def _broad_reference(seed, messages):
+    # The production ID encodes the draw seed but not the generator family.
+    # Try the usual stratum first. An offset can shift the seed namespace, so
+    # require a complete reference match before declaring any row unchanged.
+    families = list(range(18))
+    first = (seed - 1_400_000) // 100_000
+    if first in families:
+        families.remove(first)
+        families.insert(0, first)
+    for family in families:
+        if _reference(tasks.make_broad_code(seed, family=family)) == messages:
+            return "unchanged"
+    return "regenerated"
 
 
 def regenerated(row, counts):
@@ -91,12 +112,18 @@ def regenerated(row, counts):
             if iid == "keywords:existence":
                 require(all(terms[k.casefold()] for k in params["keywords"]), name)
                 counts["existence"] += 1
-    elif prefix.startswith("contract_code_kv_string_parse_"):
-        style: Any = prefix.removeprefix("contract_code_kv_string_parse_")
+    elif prefix == "format_only_chat":
+        task = tasks.make_format_only_chat(int(raw_seed))
+    elif prefix == "broad_code":
+        counts[row["source"]] += 1
+        return _broad_reference(int(raw_seed), row["messages"])
+    elif prefix.startswith("contract_code_"):
+        style: Any = prefix.rsplit("_", 1)[1]
         task = tasks.make_contract_code(int(raw_seed), style=style)
-        if task.private_key["family"] != "kv_string_parse":
+        family = task.private_key["family"]
+        if prefix.startswith("contract_code_kv_string_parse_") and family != "kv_string_parse":
             counts["parser_rerouted"] += 1
-        else:
+        if family == "kv_string_parse":
             code = str(task.private_key["golden_solution"])
             require(
                 any(
@@ -109,16 +136,18 @@ def regenerated(row, counts):
             )
             require("word" in str(task.private_key["cases"]), name)
             counts["parser_with_negative_case"] += 1
+        if family == "counter_freq_filter":
+            prompt = task.prompt_turns[0].content.casefold()
+            require(any(s in prompt for s in ("unchanged", "strip ", "lowercase")), name)
+            counts["explicit_normalization"] += 1
+        if family == "itertools_pair_target":
+            cases: Any = task.private_key["cases"]
+            require(any(case["expected"] > 0 for case in cases[:3]), name)
+            counts["positive_combination_example"] += 1
     else:
         return None
     counts[row["source"]] += 1
-    if task.reference_conversation is None:
-        raise ValueError("missing reference")
-    return (
-        "regenerated"
-        if [m for t in task.reference_conversation.turns for m in export_turn(t)] != row["messages"]
-        else "unchanged"
-    )
+    return "regenerated" if _reference(task) != row["messages"] else "unchanged"
 
 
 def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
@@ -145,20 +174,29 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
     modules: list[Any] = [
         wire,
         tasks,
+        posttrain_data,
         posttrain_quality,
         posttrain_sources,
         modal_build_posttrain,
         patterns,
         if_patterns,
+        overlap,
     ]
     active = None
+    panels = set()
+    shared = Counter()
     config_sha = None
+    required_repeats = None
+    code_bodies = Counter()
     if data_config is not None:
         from aro.train import posttrain_config
 
         modules.append(posttrain_config)
         cfg = posttrain_config.load_data_config(data_config)
         config_sha = cfg.canonical_sha256()
+        pins = getattr(cfg, "capability_panel_sha256", {})
+        if mode != "generators":
+            panels = overlap.panel_index(run / "views/held", pins, result=result)
         if require_clean:
             verified_path = run / "verified.json"
             require(
@@ -167,8 +205,16 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
             )
             verified = load(verified_path)
             require(verified.get("data_config_sha256") == config_sha, "different data recipe")
+            require(
+                verified.get("capability_panel_sha256", {}) == pins, "different capability pins"
+            )
             if getattr(cfg, "require_tested_imported_code", False):
+                require(
+                    verified.get("sft_build_policy") == posttrain_data.SFT_BUILD_POLICY,
+                    "different SFT admission policy",
+                )
                 coverage = verified.get("reported_test_coverage", {})
+                required_repeats = coverage.get("opencodeinstruct", {})
                 required = {
                     s for s, weight in cfg.hf_source_shares.get("code", {}).items() if weight
                 }
@@ -211,6 +257,15 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
                     outcome = posttrain_quality.sft_rejection(source, conversation(row["messages"]))
             if mode != "generators" and (not is_local or ref in wanted):
                 conv = conversation(row["messages"])
+                if source == "opencodeinstruct":
+                    contents = conv.turns[-1].content
+                    blocks = re.findall(
+                        r"\x60{3}(?:python3?|py)[ \t]*\r?\n(.*?)\x60{3}",
+                        contents,
+                        re.IGNORECASE | re.DOTALL,
+                    )
+                    if len(blocks) == 1:
+                        code_bodies[hashlib.sha256(blocks[0].strip().encode()).digest()] += 1
                 if not is_local:
                     if active is not None and source not in active:
                         outcome = "source_disabled"
@@ -222,6 +277,12 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
                     seen.add(ref)
                     if outcome != "holdout":
                         missed.append(ref)
+            matches = overlap.panel_hits(panels, row["messages"])
+            if matches:
+                shared.update(matches)
+                shared["rows"] += 1
+                if outcome in (None, "unchanged", "regenerated"):
+                    outcome = "capability_overlap"
             if outcome not in (None, "unchanged", "regenerated"):
                 exclusions[source][outcome] += 1
                 exposure[source][outcome] += row["scored_tokens"]
@@ -247,7 +308,21 @@ def replay(run: Path, ledgers, mode, data_config=None, *, require_clean=False):
     if mode != "generators":
         require(seen == wanted, "incomplete overlap replay")
         require(touched.keys() == reviews.keys(), "incomplete review replay")
+    largest = max(code_bodies.values(), default=0)
+    if required_repeats and hasattr(posttrain_data, "MAX_IDENTICAL_TESTED_SOLUTIONS"):
+        require(
+            sum(code_bodies.values()) == required_repeats["rows"]
+            and len(code_bodies) == required_repeats.get("distinct_solutions")
+            and largest == required_repeats.get("max_solution_repeats")
+            and largest <= posttrain_data.MAX_IDENTICAL_TESTED_SOLUTIONS,
+            "solution repetition counts disagree with packed Python or exceed the active limit",
+        )
     return {
+        "capability_keys_checked": len(panels),
+        "capability_overlap": shared,
+        "python_bodies_checked": sum(code_bodies.values()),
+        "distinct_python_bodies": len(code_bodies),
+        "max_python_body_repeats": largest,
         "audit_id": report["audit_id"],
         "mode": mode,
         "data_config_sha256": config_sha,
@@ -285,8 +360,8 @@ def main():
         help="fail on exclusions or changed references in a fresh build",
     )
     args = cli.parse_args()
-    if args.require_clean and args.mode != "full":
-        cli.error("--require-clean needs a full population replay")
+    if args.require_clean and (args.mode != "full" or args.data_config is None):
+        cli.error("--require-clean needs a full population replay and --data-config")
     try:
         result = replay(
             args.run, args.reviews, args.mode, args.data_config, require_clean=args.require_clean

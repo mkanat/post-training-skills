@@ -22,6 +22,87 @@ from aro_v5 import bundle, evidence, if_patterns, oracles, overlap, patterns  # 
 
 
 class BundleTest(unittest.TestCase):
+    def test_pinned_turns_and_receipt_coverage(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            raw = root / "b01_eval"
+            held = root / "views/held"
+            raw.mkdir()
+            held.mkdir(parents=True)
+            request = "Please check the blue part in the catalogue."
+            cue = " Think carefully inside a think block before giving your final answer."
+            answer = "The blue part has been discontinued. It can be replaced with the current model at no extra charge."
+            thought = "Check all inventory entries and their archived prices before choosing a replacement."
+            caller = {"id": "first", "name": "lookup", "arguments": {"n": 4, "id": "part"}}
+            views = [
+                {
+                    "messages": [
+                        {"role": "user", "content": request},
+                        {"role": "assistant", "content": "", "tool_calls": [caller]},
+                    ]
+                },
+                {
+                    "messages": [
+                        {"role": "user", "content": "Hi"},
+                        {"role": "assistant", "content": answer, "reasoning": thought},
+                    ]
+                },
+            ]
+            result = {"inputs": {}, "artifacts": {}}
+            pins = {}
+            for name, view in zip(bundle.PANEL_FILES, views, strict=True):
+                (raw / name).write_bytes(bundle.pack({"split": name}))
+                (held / name).write_bytes(bundle.pack(view))
+                pins[name] = bundle.sha(raw / name)
+                result["inputs"][f"b01_eval/{name}"] = {"sha256": pins[name]}
+                result["artifacts"][f"views/held/{name}"] = {"sha256": bundle.sha(held / name)}
+            summary = {"capability_panel_sha256": pins}
+            coverage = {"checked_sft_records": 7, "hits": 0}
+            receipt = {"public_contamination": summary, "decoded_shard_public_clearance": coverage}
+            self.assertEqual(bundle.verify_panel_pins(receipt, root, 7), pins)
+            self.assertEqual(bundle.verify_panel_pins({"public_contamination": {}}, root, 7), {})
+            with self.assertRaisesRegex(ValueError, "clearance"):
+                bundle.verify_panel_pins(receipt, root, 8)
+            index = overlap.panel_index(held, pins, result=result)
+            self.assertEqual(len(index), 4)
+            self.assertEqual(
+                overlap.panel_hits(
+                    index,
+                    [
+                        {"role": "user", "content": request.upper() + cue},
+                        {
+                            "role": "assistant",
+                            "content": answer.lower(),
+                            "reasoning": thought,
+                            "tool_calls": [dict(caller, id="second")],
+                        },
+                    ],
+                ),
+                ["capability_assistant", "capability_tool_call", "capability_user"],
+            )
+            self.assertEqual(
+                overlap.panel_hits(
+                    index,
+                    [
+                        {"role": "user", "content": "Hi"},
+                        {
+                            "role": "assistant",
+                            "tool_calls": [dict(caller, arguments={"n": 4, "id": "other"})],
+                        },
+                    ],
+                ),
+                [],
+            )
+            name = bundle.PANEL_FILES[0]
+            with self.assertRaisesRegex(ValueError, "different raw panel"):
+                overlap.panel_index(held, {**pins, name: "f" * 64}, result=result)
+            (held / name).write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "changed decoded panel"):
+                overlap.panel_index(held, pins, result=result)
+            (raw / name).write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "capability panel"):
+                bundle.verify_panel_pins(receipt, root, 7)
+
     def test_test_counts_must_match_the_actual_roster(self):
         counts = {"s": 3}
         tokens = {"s": 17}
@@ -35,6 +116,33 @@ class BundleTest(unittest.TestCase):
         del entry["tested_rows"]
         with self.assertRaisesRegex(ValueError, "test coverage"):
             bundle.test_coverage(receipt, counts, tokens)
+
+    def test_prompt_test_coverage_and_duplicate_bounds(self):
+        stats = {
+            "tested_rows": 5,
+            "accepted": 5,
+            "tested_scored_tokens": 20,
+            "scored_tokens": 20,
+            "prompt_tested_rows": 2,
+            "prompt_assertions": 4,
+            "distinct_solutions": 3,
+            "max_solution_repeats": 2,
+        }
+
+        def check(**updates):
+            receipt = {"quarantine": {"s": {**stats, **updates}}}
+            return bundle.test_coverage(receipt, {"s": 5}, {"s": 20})["s"]
+
+        self.assertEqual(check()["distinct_solutions"], 3)
+        for bad in (
+            {"prompt_tested_rows": 0},
+            {"prompt_assertions": 1},
+            {"prompt_tested_rows": True},
+            {"distinct_solutions": 2},
+            {"max_solution_repeats": 4},
+        ):
+            with self.assertRaises(ValueError):
+                check(**bad)
 
     def test_schedule_is_a_prefix(self):
         meta = [
@@ -450,6 +558,28 @@ class PackedFixtureTest(unittest.TestCase):
         self.assertEqual(regenerated(row, counts), "unchanged")
         self.assertEqual(counts["chat_full_rewrites"], 1)
         self.assertEqual(regenerated({**row, "messages": []}, counts), "regenerated")
+
+    def test_additional_reference_families(self):
+        from collections import Counter
+
+        from aro.data import posttrain_tasks as tasks
+        from aro_v5.decode import export_turn
+        from check_aro_repairs import regenerated
+
+        counts = Counter()
+        for source, task in (
+            ("local_format_chat", tasks.make_format_only_chat(1100316)),
+            ("local_code_broad", tasks.make_broad_code(1400588, family=0)),
+            ("local_code_broad", tasks.make_broad_code(100, family=14)),
+            ("local_code_contract", tasks.make_contract_code(3402502, style="examples")),
+        ):
+            if task.reference_conversation is None:
+                self.fail("missing reference")
+            messages = [m for t in task.reference_conversation.turns for m in export_turn(t)]
+            row = {"source": source, "id": task.task_id, "messages": messages}
+            self.assertEqual(regenerated(row, counts), "unchanged")
+            self.assertEqual(regenerated({**row, "messages": messages[:-1]}, counts), "regenerated")
+        self.assertEqual(counts["local_code_broad"], 4)
 
     def test_failed_python_call_is_visible_even_after_recovery(self):
         from aro.data.posttrain_tasks import make_python_tool_task

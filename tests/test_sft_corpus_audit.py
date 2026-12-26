@@ -193,6 +193,47 @@ class AuditTest(unittest.TestCase):
         self.assertNotIn("train_final_target", issues["2:2"])
         self.assertNotIn("train_final_target", issues["2:3"])
 
+    def test_shared_actions_ignore_ids_and_respect_training_masks(self):
+        def row(text, name, args, weight, *, nested=False):
+            fn = {"name": "query", "arguments": args}
+            call = {"id": name, **({"function": fn} if nested else fn)}
+            return {
+                "messages": [
+                    {"role": "user", "content": text},
+                    {
+                        "role": "assistant",
+                        "weight": weight,
+                        "tool_calls": [call],
+                        "reasoning": "An independent calculation explains the very specific selection. "
+                        * 2,
+                    },
+                    {"role": "tool", "content": "done", "tool_call_id": name},
+                    {"role": "assistant", "content": text + " done"},
+                ]
+            }
+
+        self.write(
+            "train",
+            [
+                row("a", "id1", '{"a":3,"b":false}', 1, nested=True),
+                row("b", "id2", {"b": False, "a": 3}, 0),
+                row("c", "id3", {"a": "3", "b": False}, 1),
+                row("d", "id4", {}, 1),
+            ],
+        )
+        self.write(
+            "dev",
+            [
+                row("e", "different", {"b": False, "a": 3}, 0),
+                row("f", "other", {}, 0),
+            ],
+        )
+        report = self.scan("--heldout", "dev", "--per-stratum", "0")
+        self.assertEqual(report["train"]["issues"]["heldout_tool_call"], 1)
+        self.assertEqual(report["train"]["issues"]["heldout_reasoning"], 3)
+        self.assertEqual(self.findings()["1:1"]["heldout_tool_call"], "2:1")
+        self.assertEqual(self.findings()["2:1"]["train_tool_call"], "1:1")
+
     def test_multiturn_actions_and_tool_results(self):
         user = {"role": "user", "content": "Use a tool"}
         call = {
@@ -283,6 +324,68 @@ class AuditTest(unittest.TestCase):
             self.assertEqual(
                 {k for k, v in issues.items() if issue in v}, {f"1:{n}" for n in lines}
             )
+
+    def test_diagnostics_for_unexecuted_actions_and_explicit_formats(self):
+        fence = chr(96) * 3
+        code = f"{fence}python\ndef f(x): return x\n# Testing\n{fence}"
+        self.write(
+            "train",
+            [
+                {"prompt": "Output: Print the value", "completion": code},
+                {
+                    "prompt": "Output: Print the value",
+                    "completion": code.replace("# Testing", "print(f(3))"),
+                },
+                {"prompt": "Send the invite.", "completion": "I will send the invite."},
+                {"prompt": "Draft the reply.", "completion": "I will send the invite."},
+                {"prompt": "The email should contain no more than 2 words.", "completion": "a b c"},
+                {"prompt": "The last paragraph is exactly 1 word.", "completion": "a b\n\nc"},
+                {"prompt": "The last paragraph is exactly 2 words.", "completion": "a b\n\nc"},
+                {"prompt": "Return only JSON.", "completion": fence + "json\n{}\n" + fence},
+                {"prompt": "The entire output must be JSON.", "completion": '{"a":1}'},
+                {"prompt": "Show me a sample.", "completion": code.replace("# Testing", "")},
+            ],
+        )
+        self.scan()
+        issues = self.findings()
+        for flag, lines in (
+            ("python_missing_print", [1]),
+            ("python_trailing_demo", [1]),
+            ("external_action_without_tool", [3]),
+            ("apparent_word_count", [5, 7]),
+            ("apparent_invalid_raw_json", [8]),
+        ):
+            self.assertEqual({k for k, v in issues.items() if flag in v}, {f"1:{n}" for n in lines})
+
+    def test_frequent_answers_use_distinct_supervised_training_rows(self):
+        fence = chr(96) * 3
+        code = f"{fence}python\ndef f(x): return x\n{fence}"
+        prose = "Today we walked along the old trail at sunrise and stopped for a picnic at noon."
+        prose += " The path was muddy."
+        self.write(
+            "train",
+            [
+                *({"prompt": f"Write {i}.", "completion": f"{i}\n{code}"} for i in range(5)),
+                *({"prompt": f"Tell {i}.", "completion": prose} for i in range(10)),
+                {
+                    "messages": [
+                        {"role": "user", "content": "Earlier"},
+                        {"role": "assistant", "content": code, "weight": 0},
+                        {"role": "user", "content": "Now"},
+                        {"role": "assistant", "content": "Done"},
+                    ]
+                },
+            ],
+        )
+        self.scan()
+        issues = self.findings()
+        for flag, lines in (
+            ("frequent_python_body", range(1, 6)),
+            ("frequent_answer", range(6, 16)),
+        ):
+            flagged = {k: v[flag] for k, v in issues.items() if flag in v}
+            self.assertEqual(set(flagged), {f"1:{n}" for n in lines})
+            self.assertTrue(all(v in flagged and k != v for k, v in flagged.items()))
 
     def test_declared_tools_and_argument_diagnostics(self):
         def user(i):

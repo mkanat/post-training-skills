@@ -224,7 +224,8 @@ def ingest(db, args, side):
                     (
                         (kind, token, held, rid, answer)
                         for kind, token, answer in view.keys
-                        if args.heldout or kind in ("id", "group_id", "example", "prompt")
+                        if args.heldout
+                        or kind in ("id", "group_id", "example", "prompt", "python_body", "answer")
                     ),
                 )
         if n == 0:
@@ -270,10 +271,12 @@ def match(db):
     insert = "INSERT OR IGNORE INTO issues VALUES(?,?,?)"
     for (kind, token), cluster in groupby(ordered, key=itemgetter(0, 1)):
         witness = first = first_target = alternative = None
+        occurrences = 0
         for _, _, held, rid, target in cluster:
             if held:
                 witness = rid
                 continue
+            occurrences += 1
             if witness is not None:
                 db.execute(insert, (rid, "heldout_" + kind, witness))
                 if first is None:
@@ -293,6 +296,17 @@ def match(db):
                 db.execute(insert, (rid, "duplicate_" + kind, first))
             elif kind == "prompt" and target != first_target:
                 alternative = rid
+        if (kind == "python_body" and occurrences >= 5) or (kind == "answer" and occurrences >= 10):
+            # A long answer can be common even when all prompt digests differ.
+            # Count distinct records, ignoring held-out copies and masked turns.
+            db.execute(
+                """
+                INSERT OR IGNORE INTO issues
+                SELECT rid, ?, CASE WHEN rid=? THEN ? ELSE ? END
+                FROM marks WHERE kind=? AND digest=? AND held=0
+                """,
+                ("frequent_" + kind, first, rid, first, kind, token),
+            )
         if alternative is not None:
             # Include repeated copies of either answer, each with a different witness.
             db.execute(
