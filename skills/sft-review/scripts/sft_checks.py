@@ -300,14 +300,12 @@ def _inspect_answer(user, answer, view):
     _inspect_requirements(user, text, flags)
     if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
         flags.add("prompt_contains_answer")
-    if len(text) > 32_768:
-        return
     blocks = list(_PYTHON.finditer(text))
     for block in blocks:
         if code := block[1].strip():
             view.keys.append(("python_body", digest(code), None))
-    # Individual fragments of a multi-block explanation need not parse in isolation.
-    if len(blocks) != 1 or text.count(chr(96) * 3) != 2:
+    # Bound parsing only. Long or multi-block answers still count for overlap.
+    if len(text) > 32_768 or len(blocks) != 1 or text.count(chr(96) * 3) != 2:
         return
     block = blocks[0]
     try:

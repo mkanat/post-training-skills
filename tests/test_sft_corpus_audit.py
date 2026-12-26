@@ -360,15 +360,16 @@ class AuditTest(unittest.TestCase):
     def test_shared_program_inside_a_longer_explanation(self):
         code = "```python\ndef double(x): return x * 2\n```"
         other = "```py\ndef unrelated(x): return x - 1\n```"
+        explanation = "Here is a detailed comparison of the methods. " * 800
         self.write(
             "train",
             [
-                {"prompt": "Scale.", "completion": code},
+                {"prompt": "Scale.", "completion": explanation + "\n" + code},
                 {"prompt": "Different scale.", "completion": code.replace("* 2", "* 3")},
             ],
         )
         self.write(
-            "test", [{"prompt": "Compare.", "completion": f"{other}\nCompare this with\n{code}"}]
+            "test", [{"prompt": "Compare.", "completion": f"{other}\n{explanation}\n{code}"}]
         )
         self.scan("--heldout", "test")
         issues = self.findings()

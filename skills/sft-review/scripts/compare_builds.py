@@ -23,6 +23,8 @@ def snapshot(root):
             f"{item['role']}/{item['shard']}": (item["lines"], item["sha256"])
             for item in report["inputs"]
         }
+    if not (root / "manifest.json").is_file():
+        raise ValueError(f"Expected a project audit directory or a packed release at {root}")
     manifest, receipt = bundle.checked_release(root)
     bucket = manifest["buckets"]["2048"]
     return {

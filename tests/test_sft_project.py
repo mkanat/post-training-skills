@@ -160,6 +160,8 @@ class ProjectAuditTest(unittest.TestCase):
         train.write_bytes(b + a)
         self.invoke("--out", third, "--seed", "72")
         self.assertEqual(compare(second, third)["changed"], ["train/1"])
+        with self.assertRaisesRegex(ValueError, "audit directory"):
+            compare(first, self.data)
 
     def test_split_json_and_prompt_completion_mask(self):
         data = {

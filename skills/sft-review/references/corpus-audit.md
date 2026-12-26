@@ -190,8 +190,9 @@ corpus they describe.
   when tasks were written independently.
 - Check for many prompts supervising the same answer. The scanner groups
   identical answers of at least 80 characters across ten or more training
-  records and matching single-fence Python bodies across five or more records.
-  These are leads, not admission thresholds. Check repetition after cleanup and
+  records and matching fenced Python bodies across five or more records. It
+  includes blocks inside long replies even when it skips syntax checks. Inspect
+  flagged groups before excluding them. Check repetition after cleanup and
   measure its effect on scored tokens before capping it.
 - `sample.jsonl` and `targeted.jsonl` are review forms. By default they contain
   references only. Read selected lines in place or explicitly add
