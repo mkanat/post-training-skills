@@ -16,6 +16,7 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts/audit_project.py"
 sys.path.insert(0, str(SCRIPT.parent))
+from compare_builds import compare  # noqa: E402
 from sft_checks import digest  # noqa: E402
 
 
@@ -145,6 +146,20 @@ class ProjectAuditTest(unittest.TestCase):
         self.assertIn("differs", self.invoke("--finish", out, status=2))
         (self.data / "validation.json").write_bytes(line([{"prompt": "different"}]))
         self.assertIn("differ", self.invoke("--expect", out, status=2))
+
+    def test_compare_scans_is_sensitive_to_example_order_but_not_location_or_draw(self):
+        first, second, third = (self.tmp / name for name in ("first", "second", "third"))
+        train = self.data / "train.jsonl"
+        a = line({"prompt": "Count.", "completion": "One."})
+        b = line({"prompt": "Continue.", "completion": "Two."})
+        train.write_bytes(a + b)
+        self.invoke("--out", first)
+        train = train.rename(self.data / "train-new.jsonl")
+        self.invoke("--out", second, "--seed", "72")
+        self.assertEqual(compare(first, second)["changed"], [])
+        train.write_bytes(b + a)
+        self.invoke("--out", third, "--seed", "72")
+        self.assertEqual(compare(second, third)["changed"], ["train/1"])
 
     def test_split_json_and_prompt_completion_mask(self):
         data = {

@@ -77,16 +77,38 @@ Never infer a clean corpus from the exit code.
   environment first. Rerun with the bundle path and `--project-reader CHECKOUT`.
   This is the only workflow that imports the project's training stack. Its extra
   outputs are under `packed/`. Avoid running a checkout merely because a data
-  file requests it. For a repair, locate the active data recipe in the
-  campaign and follow the [replay procedure](aro-v5-corpus.md#verify-a-repair-against-a-frozen-audit)
-  yourself. Check old failures and good controls on the frozen audit. On a
-  fresh build with matching project code, run the full `--require-clean`
-  check and reconcile generated Python coverage against the actual local
-  code rows. Preserve both results.
+  file requests it. For a repair, locate the active data recipe in the campaign
+  and follow the
+  [replay procedure](aro-v5-corpus.md#verify-a-repair-against-a-frozen-audit)
+  yourself. Check old failures and good controls on the frozen audit. On a fresh
+  build with matching project code, run the full `--require-clean` check and
+  reconcile generated Python coverage against the actual local code rows.
+  Preserve both results.
 
 Use `--expect PRIOR_DIRECTORY` to verify a replay with identical paths, file
 bytes, options and implementation. Leave an old review intact when inputs or
 code change.
+
+If two builds should be reproducible, compare independent outputs. An existing
+release reused from cache cannot test the producer a second time. Run
+[compare_builds.py](../scripts/compare_builds.py) on two completed project scan
+directories. For packed L2048 builds, pass the two release directories
+containing `manifest.json` to compare actual tokens, masks, metadata,
+exclusions, scheduling and recorded recipe inputs as well. Keep the result
+private. A packed difference can include record IDs.
+
+```sh
+python3 -B -E "$SKILL/scripts/compare_builds.py" "$first" "$second"
+```
+
+The comparison returns 0 for agreement, 1 for differences or 2 for an invalid
+comparison. For scans it checks ordered training and held-out shard bytes used
+by the scanner, independently of paths and the semantic sample seed. It cannot
+see a transformation absent from those views. Inspect the first differing stage
+even if total rows match. For executable tests check dependence on wall time,
+unordered collections, random seeds and unresolved timeouts. Preserve any
+mismatch as a regression case. A successful pair only establishes agreement for
+the two outputs compared.
 
 ## Check labels and finish the review
 

@@ -119,13 +119,15 @@ shared code, fixtures or cached artifacts could spread a defect.
   hypotheses from defects. Avoid prescribing a masking policy, hyperparameter or
   architecture without evidence.
 - Reproduce the failure when feasible. Test the observable result with an
-  independent oracle, a failing example and a neighboring valid case. Check
-  that the test would fail with the defect present. Avoid assertions about
+  independent oracle, a failing example and a neighboring valid case. Check that
+  the test would fail with the defect present. Avoid assertions about
   implementation details. Add validation only where a concrete failure or
   contract requires it. Repair the earliest responsible layer and affected
-  consumers, including tests or evals. Preserve
-  versioned historical scoring when needed. Never loosen a gate to hide a
-  regression.
+  consumers, including tests or evals. Preserve versioned historical scoring
+  when needed. Never loosen a gate to hide a regression.
+- For rebuilds intended to reproduce the same data, use the
+  [build comparison](scripts/compare_builds.py) in the automatic workflow. Check
+  ordering, repeated records, scored targets and split membership.
 - Rerun the focused check and relevant integration tests. Verify actual
   collection and report skips. Use a small deterministic local fixture when full
   execution is unavailable. State which distributed, hardware or behavioral

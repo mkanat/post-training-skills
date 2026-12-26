@@ -212,6 +212,28 @@ def reconcile(meta, manifest, receipt):
     }
 
 
+def checked_release(build):
+    """Check recorded identities against the actual files without importing the trainer."""
+    receipt = load(build / "build_receipt.json")
+    manifest = load(build / "manifest.json")
+    complete = load(build / "COMPLETE.json")
+    require(set(manifest["buckets"]) == {"2048"}, "only a single L2048 bucket is supported")
+    require(complete["build_id"] == manifest["build_id"] == receipt["build_id"], "build identity")
+    require(receipt["manifest_digest"] == stable(manifest), "receipt manifest digest")
+    require(manifest["tokenizer_sha256"] == receipt["tokenizer_sha256"], "tokenizer identity")
+    for stem, suffix in [("ids", "bin"), ("mask", "bin"), ("meta", "jsonl")]:
+        expected = manifest["buckets"]["2048"][stem + "_sha256"]
+        require(
+            sha(build / "sft_L2048" / f"{stem}.{suffix}") == expected, f"shard digest for {stem}"
+        )
+    require(sha(build / "manifest.json") == complete["manifest_sha256"], "completion marker")
+    if "build_receipt_sha256" in complete:
+        require(
+            sha(build / "build_receipt.json") == complete["build_receipt_sha256"], "receipt digest"
+        )
+    return manifest, receipt
+
+
 def verify(bundle):
     import numpy as np
     from aro.data.benchmark_registry import load_verified_posttrain_suite
@@ -220,22 +242,10 @@ def verify(bundle):
 
     build = bundle.build
     data = bundle.data
-    receipt = load(build / "build_receipt.json")
-    manifest = bundle.manifest
-    complete = load(build / "COMPLETE.json")
-    require(set(manifest["buckets"]) == {"2048"}, "only a single L2048 bucket is supported")
+    manifest, receipt = checked_release(build)
     require(manifest["is_fixture"] is False and receipt["is_fixture"] is False, "fixture build")
-    require(complete["build_id"] == manifest["build_id"] == receipt["build_id"], "build identity")
-    require(receipt["manifest_digest"] == stable(manifest), "receipt manifest digest")
-    require(manifest["tokenizer_sha256"] == receipt["tokenizer_sha256"], "tokenizer identity")
-    for stem, suffix in [("ids", "bin"), ("mask", "bin"), ("meta", "jsonl")]:
-        expected = manifest["buckets"]["2048"][stem + "_sha256"]
-        require(sha(bundle.shard / f"{stem}.{suffix}") == expected, f"shard digest for {stem}")
     official, manifest_sha = verify_build_with_sha(build)
-    require(
-        manifest_sha == sha(build / "manifest.json") == complete["manifest_sha256"],
-        "completion marker",
-    )
+    require(manifest_sha == sha(build / "manifest.json"), "completion marker")
     x = load(build / "eval_exclusions.json")
     fps = verify_exclusion_payload(x, official)
     require(len(fps) == x["count"], "unique exclusion count")

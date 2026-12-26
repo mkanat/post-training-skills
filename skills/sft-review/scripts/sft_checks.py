@@ -237,7 +237,7 @@ _ECHO = re.compile(
     r"|\b(?:copy|repeat|echo) (?:the |my )?(?:following |entire )?(?:prompt|text|request|passage)\b",
     re.IGNORECASE,
 )
-_PYTHON = re.compile(r"\x60{3}(?:py|python3?)[ \t]*\r?\n(.+)\x60{3}", re.IGNORECASE | re.DOTALL)
+_PYTHON = re.compile(r"\x60{3}(?:py|python3?)[ \t]*\r?\n(.*?)\x60{3}", re.IGNORECASE | re.DOTALL)
 _DIVISION = re.compile(
     r"([+-]?\d{1,32})\s*[/÷]\s*([+-]?\d{1,32})\s*=\s*([+-]?\d{1,32}\.\d{1,32})\.?"
 )
@@ -300,12 +300,16 @@ def _inspect_answer(user, answer, view):
     _inspect_requirements(user, text, flags)
     if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
         flags.add("prompt_contains_answer")
-    if len(text) > 32_768 or text.count(chr(96) * 3) != 2:
+    if len(text) > 32_768:
         return
-    block = _PYTHON.search(text)
-    if block is None:
+    blocks = list(_PYTHON.finditer(text))
+    for block in blocks:
+        if code := block[1].strip():
+            view.keys.append(("python_body", digest(code), None))
+    # Individual fragments of a multi-block explanation need not parse in isolation.
+    if len(blocks) != 1 or text.count(chr(96) * 3) != 2:
         return
-    view.keys.append(("python_body", digest(block[1].strip()), None))
+    block = blocks[0]
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)

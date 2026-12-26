@@ -19,9 +19,30 @@ from typing import Any
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from aro_v5 import bundle, evidence, if_patterns, oracles, overlap, patterns  # noqa: E402
+from compare_builds import compare  # noqa: E402
 
 
 class BundleTest(unittest.TestCase):
+    def test_panel_code_match_ignores_prose_but_preserves_the_program(self):
+        code = (
+            "```python\ndef bill(quantity):\n    unit_price_in_cents = 2500\n"
+            "    return unit_price_in_cents * quantity\n```"
+        )
+        panel = [
+            {"role": "assistant", "content": f"The cost in cents is\n{code}\nPay on delivery."}
+        ]
+        index = set(overlap.turn_keys(panel))
+        self.assertEqual(
+            overlap.panel_hits(index, [{"role": "assistant", "content": code}]),
+            ["capability_code"],
+        )
+        self.assertEqual(
+            overlap.panel_hits(
+                index, [{"role": "assistant", "content": code.replace("2500", "250")}]
+            ),
+            [],
+        )
+
     def test_pinned_turns_and_receipt_coverage(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -105,6 +126,49 @@ class BundleTest(unittest.TestCase):
             (raw / name).write_bytes(b"")
             with self.assertRaisesRegex(ValueError, "capability panel"):
                 bundle.verify_panel_pins(receipt, root, 7)
+
+    def test_equal_size_rebuild_can_change_masks_and_repeat_different_records(self):
+        with tempfile.TemporaryDirectory() as work:
+
+            def write_release(name, ids, mask):
+                root = Path(work) / name
+                shard = root / "sft_L2048"
+                shard.mkdir(parents=True)
+                (root / "eval_exclusions.json").write_bytes(b"{}")
+                (shard / "mask.bin").write_bytes(mask)
+                (shard / "ids.bin").write_bytes(bytes(range(6)))
+                (shard / "meta.jsonl").write_bytes(bundle.pack({"record_ids": ids}))
+                bucket = {p.stem + "_sha256": bundle.sha(p) for p in shard.iterdir()}
+                identity = {"build_id": name, "seed": 42, "tokenizer_sha256": "same"}
+                manifest = {**identity, "buckets": {"2048": bucket}}
+                receipt = {
+                    **identity,
+                    "manifest_digest": bundle.stable(manifest),
+                    "data_config_sha256": "recipe",
+                    "scheduled_prefix": {},
+                    "source_revisions": {},
+                }
+                bundle.save(root / "manifest.json", manifest)
+                bundle.save(root / "build_receipt.json", receipt)
+                bundle.save(
+                    root / "COMPLETE.json",
+                    {
+                        "build_id": name,
+                        "manifest_sha256": bundle.sha(root / "manifest.json"),
+                        "build_receipt_sha256": bundle.sha(root / "build_receipt.json"),
+                    },
+                )
+                return root
+
+            first = write_release("first", ["a", "a", "b"], b"\x05")
+            second = write_release("second", ["a", "b", "b"], b"\x03")
+            diff = compare(first, second)
+            self.assertEqual(diff["changed"], ["mask", "metadata"])
+            self.assertEqual(diff["removed"]["examples"], [("a", 1)])
+            self.assertEqual(diff["added"]["examples"], [("b", 1)])
+            (second / "sft_L2048/mask.bin").write_bytes(b"\x05")
+            with self.assertRaisesRegex(ValueError, "mask"):
+                compare(first, second)
 
     def test_test_counts_must_match_the_actual_roster(self):
         counts = {"s": 3}

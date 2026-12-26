@@ -110,12 +110,14 @@ A build that pins capability panels requires both original files. The reader
 checks their SHA-256 values and the producer's decoded row count. It
 independently compares complete decoded requests of at least 24 normalized
 characters, assistant text and reasoning of at least 80, and tool names with
-nonempty typed arguments. It strips the explicit thinking cue, ignores call IDs,
-and counts each affected conversation once under `capability_overlap` in
-`evidence.json`. Short generic phrases, paraphrases and incomplete spans still
-need judgment. For historical builds without pins, use the wire and general
-cross-split results. To measure the new rule on a historical audit, supply
-the proposed recipe to the replay below.
+nonempty typed arguments. It also checks fenced Python and unlabelled code
+blocks of at least 80 characters inside longer explanations. It preserves case
+and indentation inside the block. It strips the explicit thinking cue, ignores
+call IDs, and counts each affected conversation once under `capability_overlap`
+in `evidence.json`. Short generic phrases, paraphrases and incomplete spans
+still need judgment. For historical builds without pins, use the wire and
+general cross-split results. To measure the new rule on a historical audit,
+supply the proposed recipe to the replay below.
 
 For runs with capability comparisons,
 [trace_aro_v5.py](../scripts/trace_aro_v5.py) checks the first recorded training
@@ -229,27 +231,26 @@ local families by seed and measures current word and fact coverage.
 `--mode generators` restricts the checks to local generation. Keep the default
 full run for release decisions. The replay compares the format-only and broad
 code generators as well as contract-code examples, including explicit string
-transformations and positive combination cases. It never executes code read
-from the corpus. A reference change needs substantive review before it counts as
-a repair.
+transformations and positive combination cases. It never executes code read from
+the corpus. A reference change needs substantive review before it counts as a
+repair.
 
 Pass `--data-config PATH` for the proposed data recipe when the source mix
 changes. The replay reports retired imports separately and checks intermediate
 Python tool failures. The independent scan also flags incompatible seasons,
 incorrect fret care and missing punctuation after requested paragraph openers.
 For a newly built corpus run the full replay with `--require-clean` and the
-actual data config. It fails on any exclusion or generator mismatch. For
-each matching basic, broad or contract Python reference it also runs the
-answer rebuilt by the trusted local generator against its private examples
-in the project's batch verifier. It reports `local.tested_python_rows` and
-`local.generated_python_cases`. The executable text and cases come only from
-the trusted generator. These checks establish consistency with the example
-outputs. Review the user-visible contract and the oracle separately. When
-panels are pinned, it checks the archived raw file hashes and decoded views
-and replays the turn checks across every source. For
-strict imported Python builds it also checks the active policy, recounts
-solution bodies across the entire packed roster, and compares repetition with
-the receipt and producer limit. Keep this
+actual data config. It fails on any exclusion or generator mismatch. For each
+matching basic, broad or contract Python reference it also runs the answer
+rebuilt by the trusted local generator against its private examples in the
+project's batch verifier. It reports `local.tested_python_rows` and
+`local.generated_python_cases`. The executable text and cases come only from the
+trusted generator. These checks establish consistency with the example outputs.
+Review the user-visible contract and the oracle separately. When panels are
+pinned, it checks the archived raw file hashes and decoded views and replays the
+turn checks across every source. For strict imported Python builds it also
+checks the active policy, recounts solution bodies across the entire packed
+roster, and compares repetition with the receipt and producer limit. Keep this
 separate from the historical replay where changes are expected. Unit tests and
 upstream ratings are absent from packed examples. The adapter reconciles any
 reported test counts with actual packed rows and scored tokens in

@@ -357,6 +357,24 @@ class AuditTest(unittest.TestCase):
         ):
             self.assertEqual({k for k, v in issues.items() if flag in v}, {f"1:{n}" for n in lines})
 
+    def test_shared_program_inside_a_longer_explanation(self):
+        code = "```python\ndef double(x): return x * 2\n```"
+        other = "```py\ndef unrelated(x): return x - 1\n```"
+        self.write(
+            "train",
+            [
+                {"prompt": "Scale.", "completion": code},
+                {"prompt": "Different scale.", "completion": code.replace("* 2", "* 3")},
+            ],
+        )
+        self.write(
+            "test", [{"prompt": "Compare.", "completion": f"{other}\nCompare this with\n{code}"}]
+        )
+        self.scan("--heldout", "test")
+        issues = self.findings()
+        self.assertEqual(issues["1:1"]["heldout_python_body"], "2:1")
+        self.assertNotIn("heldout_python_body", issues.get("1:2", {}))
+
     def test_frequent_answers_use_distinct_supervised_training_rows(self):
         fence = chr(96) * 3
         code = f"{fence}python\ndef f(x): return x\n{fence}"

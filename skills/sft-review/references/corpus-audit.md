@@ -153,17 +153,17 @@ corpus they describe.
   requires the held-out record to end with that action. For example, a held-out
   tool call and its entire context can appear at the start of a longer training
   conversation that continues with observations. `example` requires both
-  complete message sequences and tools to match. `tool_call` compares the name and
-  nonempty typed arguments even when transport IDs, schema descriptions and
+  complete message sequences and tools to match. `tool_call` compares the name
+  and nonempty typed arguments even when transport IDs, schema descriptions and
   history change. `reasoning` compares long normalized rationales. Both respect
   training masks. Investigate shared requests and actions even if there are zero
   complete matches. A common operation can be legitimate in many examples.
-  Compare the per-file `issues`
-  and `cross_split_lines` in `inputs` to locate affected splits. Verify matches
-  against actual token IDs and evaluation masks. Count shared scored positions
-  separately from the size of the matching training records. Check
-  `train_identity` and `heldout_identity` for ID and group coverage. Missing
-  lineage limits the comparisons even when no matches were found.
+  Compare the per-file `issues` and `cross_split_lines` in `inputs` to locate
+  affected splits. Verify matches against actual token IDs and evaluation masks.
+  Count shared scored positions separately from the size of the matching
+  training records. Check `train_identity` and `heldout_identity` for ID and
+  group coverage. Missing lineage limits the comparisons even when no matches
+  were found.
 - Investigate exact duplicates, multiple targets for one prefix, shared IDs,
   groups, user text, prompts and long answers across splits. Fingerprints use
   message fields, preceding turns and tools. The folded comparison normalizes
@@ -184,11 +184,15 @@ corpus they describe.
   raw JSON violations, and promises to perform an external action with no
   observed tool. Compare them to the full instruction, role and available
   interface. The scanner does not infer whether a simulation was intended.
+- Check `heldout_python_body` for exact shared Python programs, including
+  individual blocks inside longer explanations. Compare the prompts and inspect
+  whether the shared code is scored. Common implementations can coincide even
+  when tasks were written independently.
 - Check for many prompts supervising the same answer. The scanner groups
   identical answers of at least 80 characters across ten or more training
   records and matching single-fence Python bodies across five or more records.
-  These are leads, not admission thresholds. Check repetition after cleanup
-  and measure its effect on scored tokens before capping it.
+  These are leads, not admission thresholds. Check repetition after cleanup and
+  measure its effect on scored tokens before capping it.
 - `sample.jsonl` and `targeted.jsonl` are review forms. By default they contain
   references only. Read selected lines in place or explicitly add
   `--include-text` to copy entire selected training rows into the forms where
@@ -398,16 +402,16 @@ model.
 `estimated_token_share_on_failed_rows` estimates the fraction of scored or
 stepped tokens carried by demonstrations with a material defect. For each
 stratum, divide the sampled token count on failed rows by the total sampled
-tokens. Weight those ratios by each stratum's actual share of all tokens.
-This uses each sampled answer's length. Weighting row failure rates by
-stratum token totals alone would give long and short examples equal weight
-within that stratum. Skip the estimate when population counts are missing,
-there is no exposure, or a positive-weight stratum lacks reviewed token
-coverage or has pending reviews. The endpoints count uncertain decisions
-either way. They do not bound sampling error. This ratio estimator is exact
-for a fully judged census, and can be biased or unstable in small samples.
-It attributes whole demonstrations, so never interpret it as the share of
-incorrect individual tokens.
+tokens. Weight those ratios by each stratum's actual share of all tokens. This
+uses each sampled answer's length. Weighting row failure rates by stratum token
+totals alone would give long and short examples equal weight within that
+stratum. Skip the estimate when population counts are missing, there is no
+exposure, or a positive-weight stratum lacks reviewed token coverage or has
+pending reviews. The endpoints count uncertain decisions either way. They do not
+bound sampling error. This ratio estimator is exact for a fully judged census,
+and can be biased or unstable in small samples. It attributes whole
+demonstrations, so never interpret it as the share of incorrect individual
+tokens.
 
 Use `compare` after review to see where automation and whole-demonstration
 judgments diverge. If the scan used `--checks`, pass the same file to `compare`.

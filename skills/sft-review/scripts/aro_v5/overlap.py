@@ -15,6 +15,8 @@ from pathlib import Path
 
 from .bundle import PANEL_FILES, pack, require, rows, sha
 
+_PROGRAM = re.compile(r"\x60{3}(?:python3?|py)?[ \t]*\r?\n(.*?)\x60{3}", re.IGNORECASE | re.DOTALL)
+
 
 def turn_keys(messages):
     """Check decoded examples independently of the producer's token-boundary parser."""
@@ -31,6 +33,11 @@ def turn_keys(messages):
                 )
                 if len(norm) >= (24 if role == "user" else 80):
                     yield role, hashlib.sha256(norm.encode()).digest()
+                if role == "assistant":
+                    for block in _PROGRAM.finditer(text):
+                        code = block[1].strip()
+                        if len(code) >= 80:
+                            yield "code", hashlib.sha256(code.encode()).digest()
         for call in message.get("tool_calls", []):
             if call["arguments"]:
                 value = [call["name"], call["arguments"]]
