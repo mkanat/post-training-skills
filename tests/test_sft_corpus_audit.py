@@ -636,6 +636,7 @@ class AuditTest(unittest.TestCase):
             [
                 {
                     "source": "big" if i < 90 else "small",
+                    "scored_tokens": 1 if i < 90 else 9,
                     "prompt": str(i),
                     "answer": "repeated line\n" * 3,
                 }
@@ -662,10 +663,33 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(comparison["targeted_only"]["by_verdict"]["fail"]["no_checks"], 3)
         estimate = result["estimate_for_readable_train_rows"]
         self.assertAlmostEqual(estimate["defect_rate"], 0.10)
+        # Ten long rows carry as much supervision as the other ninety.
+        self.assertEqual(
+            result["estimated_token_share_on_failed_rows"]["scored_tokens"], [0.5, 0.5]
+        )
         radius = math.sqrt(math.log(40) * (0.9**2 + 0.1**2) / 10)
         self.assertAlmostEqual(estimate["confidence_95"][0], 5 / 100)
         self.assertAlmostEqual(estimate["confidence_95"][1], 0.1 + radius)
         self.assertEqual(estimate, self.summarize(labels)["estimate_for_readable_train_rows"])
+
+    def test_exposure_uses_each_reviewed_length_and_handles_unknowns(self):
+        self.write(
+            "train",
+            [
+                {"prompt": "A", "answer": "no", "scored_tokens": 2, "stepped_tokens": 2},
+                {"prompt": "B", "answer": "yes", "scored_tokens": 7, "stepped_tokens": 0},
+                {"prompt": "C", "answer": "maybe", "scored_tokens": 1},
+            ],
+        )
+        self.scan("--include-text")
+        by_prompt = {r["row"]["prompt"]: r for r in read(self.out / "sample.jsonl")}
+        labels = [decision(by_prompt["A"], "pass"), decision(by_prompt["B"], "fail")]
+        partial = self.summarize(labels, code=1)
+        self.assertIsNone(partial["estimated_token_share_on_failed_rows"]["scored_tokens"])
+        result = self.summarize(labels + [decision(by_prompt["C"], "uncertain")], code=1)
+        shares = result["estimated_token_share_on_failed_rows"]
+        self.assertEqual(shares["scored_tokens"], [0.7, 0.8])
+        self.assertIsNone(shares["stepped_tokens"])
 
     def test_review_gaps_and_corruption(self):
         self.write("train", [{"prompt": str(i), "answer": "a"} for i in range(4)])

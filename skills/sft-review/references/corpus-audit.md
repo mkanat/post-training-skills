@@ -395,6 +395,20 @@ command exits 0. `exposure_by_verdict` counts known tokens on whole selected
 rows. It cannot identify which tokens were wrong or estimate the effect on the
 model.
 
+`estimated_token_share_on_failed_rows` estimates the fraction of scored or
+stepped tokens carried by demonstrations with a material defect. For each
+stratum, divide the sampled token count on failed rows by the total sampled
+tokens. Weight those ratios by each stratum's actual share of all tokens.
+This uses each sampled answer's length. Weighting row failure rates by
+stratum token totals alone would give long and short examples equal weight
+within that stratum. Skip the estimate when population counts are missing,
+there is no exposure, or a positive-weight stratum lacks reviewed token
+coverage or has pending reviews. The endpoints count uncertain decisions
+either way. They do not bound sampling error. This ratio estimator is exact
+for a fully judged census, and can be biased or unstable in small samples.
+It attributes whole demonstrations, so never interpret it as the share of
+incorrect individual tokens.
+
 Use `compare` after review to see where automation and whole-demonstration
 judgments diverge. If the scan used `--checks`, pass the same file to `compare`.
 It verifies the check digest, reconciles issue counts by shard and records the

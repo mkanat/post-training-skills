@@ -87,6 +87,8 @@ class ProjectAuditTest(unittest.TestCase):
                 "completion": "\x60\x60\x60python\nprint(1\n\x60\x60\x60",
             },
         ]
+        for record in records:
+            record["scored_tokens"] = 6 if record["id"] == "2" else 1
         (self.data / "train-00001-of-00002.jsonl.gz").write_bytes(
             gzip.compress(b"".join(map(line, records[:2])))
         )
@@ -134,6 +136,7 @@ class ProjectAuditTest(unittest.TestCase):
         self.assertEqual(summary["estimate_for_readable_train_rows"]["defect_rate"], 0.8)
         self.assertEqual(load(out / "comparison.json")["sample"]["unflagged_failures"], ["2:1"])
         self.assertIn("80.00%", (out / "REPORT.md").read_text())
+        self.assertIn("40.00%", (out / "REPORT.md").read_text())
         self.invoke("--expect", out, "--out", self.tmp / "again")
         self.assertEqual(load(out / "project.json"), load(self.tmp / "again/project.json"))
         self.assertEqual(load(self.tmp / "again/summary.json")["sample"]["pending"], 5)

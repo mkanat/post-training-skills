@@ -411,6 +411,19 @@ def finish(out, rubric):
                 f"With uncertain judgments counted either way, the weighted estimate among readable training rows ranges from {lower:.2%} to {upper:.2%} (conservative 95% interval {lo:.2%} to {hi:.2%}).",
             ]
         )
+    for field, bounds in summary["estimated_token_share_on_failed_rows"].items():
+        if bounds is None:
+            continue
+        lower, upper = bounds
+        share = f"{lower:.2%}" if lower == upper else f"{lower:.2%} to {upper:.2%}"
+        lines.extend(
+            [
+                "",
+                f"Estimated share of {field.replace('_', ' ')} on failed demonstrations is {share}. "
+                "The calculation weights examples by length within each stratum. "
+                "Ranges reflect uncertain judgments only. A few long examples can dominate a small sample.",
+            ]
+        )
     if train["issues"]:
         lines.extend(
             [

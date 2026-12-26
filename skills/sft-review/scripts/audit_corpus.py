@@ -599,6 +599,29 @@ def estimate(strata):
     }
 
 
+def estimate_token_share(strata, field):
+    """Within each cell weight sampled rows by length, then weight cells by known totals."""
+    total = sum(s[field]["known_sum"] for s in strata)
+    if not total or any(s[field]["known_rows"] != s["rows"] for s in strata):
+        return None
+    lower = upper = 0.0
+    for s in strata:
+        size = s[field]["known_sum"]
+        if not size:
+            continue
+        by_verdict = {
+            verdict: exposure[field]["known_sum"]
+            for verdict, exposure in s["exposure_by_verdict"].items()
+        }
+        observed = sum(by_verdict.values())
+        if not observed or s["pending"]:
+            return None
+        failed = by_verdict.get("fail", 0)
+        lower += size * failed / observed
+        upper += size * (failed + by_verdict.get("uncertain", 0)) / observed
+    return [lower / total, upper / total]
+
+
 def read_report(path):
     report = checks.parse(path.read_bytes())
     if not isinstance(report, dict):
@@ -619,7 +642,7 @@ def summarize(args):
     reviews, revisions = load_reviews(args.reviews, audit_id, rows)
     strata = [
         {
-            **{key: cell[key] for key in (*DIMENSIONS, "rows")},
+            **{key: cell[key] for key in (*DIMENSIONS, "rows", *TOKEN_FIELDS)},
             **decisions(cell["sample"], reviews, rows),
         }
         for cell in report["strata"]
@@ -634,6 +657,9 @@ def summarize(args):
         ),
         "sample": overall,
         "estimate_for_readable_train_rows": estimate(strata),
+        "estimated_token_share_on_failed_rows": {
+            field: estimate_token_share(strata, field) for field in TOKEN_FIELDS
+        },
         "strata": strata,
         "targeted_only": decisions(targeted, reviews, rows),
     }
