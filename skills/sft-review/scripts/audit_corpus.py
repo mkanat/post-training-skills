@@ -22,8 +22,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
+    from . import review_plan
     from . import sft_checks as checks
 else:
+    import review_plan
     import sft_checks as checks
 
 VERSION = 1
@@ -169,7 +171,7 @@ def initialize(db):
 
 
 def prior_reviews(roots):
-    """Retrieve failure witnesses and keep whole-example passes separate for adjudication."""
+    """Match confirmed defects broadly and disputed or passed examples only in context."""
     witnesses = {}
     passes = defaultdict(set)
     history = {}
@@ -183,30 +185,34 @@ def prior_reviews(roots):
         if not decisions:
             raise ValueError(f"no previous review decisions in {root}")
         failed = {ref for ref, item in decisions.items() if item["verdict"] == "fail"}
-        comparable_passes = {
+        comparable = {
             ref
             for ref, decision in decisions.items()
-            if decision["verdict"] == "pass" and "row_sha256" in selected[ref]
+            if decision["verdict"] != "fail" and "row_sha256" in selected[ref]
         }
         history[identity] = {
             "review_sha256": revisions,
             "reviewed": len(decisions),
             "pending": len(selected) - len(decisions),
             "failed": len(failed),
+            "uncertain": sum(item["verdict"] == "uncertain" for item in decisions.values()),
         }
         for name in ("sample.jsonl", "targeted.jsonl"):
             for raw in lines(scan / name):
                 item = checks.parse(raw)
                 ref = item["ref"]
-                if ref not in failed and ref not in comparable_passes:
+                if ref not in failed and ref not in comparable:
                     continue
                 row = item.get("row")
                 if row is None or checks.digest(row).hex() != selected[ref].get("row_sha256"):
                     raise ValueError(f"need the original verified text for {identity}/{ref}")
                 keys = checks.inspect_row(row).keys
-                if ref in comparable_passes:
+                if ref in comparable:
                     token = next(value for kind, value, _ in keys if kind == "example")
-                    passes[token].add(f"{identity}/{ref}")
+                    if decisions[ref]["verdict"] == "uncertain":
+                        witnesses["uncertain", token] = f"{identity}/{ref}"
+                    else:
+                        passes[token].add(f"{identity}/{ref}")
                     continue
                 failed.remove(ref)
                 # The final supervised action may occur inside a longer new conversation.
@@ -290,6 +296,10 @@ def ingest(db, args, side, prior):
             db.executemany("INSERT INTO issues VALUES(?,?,NULL)", ((rid, flag) for flag in flags))
             if view is not None and prior and not held:
                 for kind, token, _ in view.keys:
+                    if kind == "example" and (dispute := prior.get(("uncertain", token))):
+                        db.execute(
+                            "INSERT INTO issues VALUES(?,?,?)", (rid, "prior_uncertain", dispute)
+                        )
                     if peer := prior.get((kind, token)):
                         db.execute(
                             "INSERT OR IGNORE INTO issues VALUES(?,?,?)",
@@ -337,6 +347,7 @@ def verify_inputs(inputs, path):
             or any(actual[k] != want.get(k) for k in ("role", "lines", "sha256"))
         ):
             raise ValueError(f"shard {actual['shard']} differs from manifest")
+    return manifest
 
 
 def match(db):
@@ -439,7 +450,7 @@ def review_rows(db, sample, targeted):
     return details
 
 
-def write_findings(db, out, inputs, totals, strata, sample, examples):
+def write_findings(db, out, inputs, totals, strata, sample, examples, *, planned):
     """Record every finding but select a bounded, disjoint diagnostic queue."""
     by_cell = [stats for _, stats in strata.values()]
     sampled = {ref for refs in sample.values() for ref in refs}
@@ -468,7 +479,16 @@ def write_findings(db, out, inputs, totals, strata, sample, examples):
                 if cell is not None:
                     by_cell[cell].issues[code] += 1
                     exposure[code].add(token_counts(scored, stepped))
-                    if ref not in sampled and taken[code] < examples:
+                    required = planned and (
+                        code.startswith("prior_")
+                        or code
+                        in {
+                            "python_large_test_expansion",
+                            "python_clock_test",
+                            "unparsed_test_work",
+                        }
+                    )
+                    if ref not in sampled and (required or taken[code] < examples):
                         taken[code] += 1
                         targeted.add(ref)
             affected["heldout" if held else "train"] += 1
@@ -513,6 +533,7 @@ def review_forms(args, report, out):
 
 
 def scan(args):
+    plan = review_plan.load(args)
     out = args.out
     out.mkdir(mode=0o700, parents=False, exist_ok=False)
     with (
@@ -529,13 +550,18 @@ def scan(args):
 
         prior, history, passes = prior_reviews(args.prior_review)
         inputs, totals, strata = ingest(db, args, side() if args.checks else None, prior)
-        if args.expect:
-            verify_inputs(inputs, args.expect)
+        expected = verify_inputs(inputs, args.expect) if args.expect else {}
         match(db)
         sample = select_sample(db, args.per_stratum)
+        additional = review_plan.supplement(db, strata, sample, plan, args.seed) if plan else []
         targeted, affected, sums = write_findings(
-            db, out, inputs, totals, strata, sample, args.examples
+            db, out, inputs, totals, strata, sample, args.examples, planned=bool(plan)
         )
+        if plan and "audit_id" in expected:
+            # Updated diagnostics can displace earlier cases from the per-issue cap.
+            previous = read_report(args.expect)
+            drawn = {ref for refs in sample.values() for ref in refs}
+            targeted = sorted((set(targeted) | set(previous["targeted"])) - drawn)
         report = {
             "version": VERSION,
             "label": args.label,
@@ -544,7 +570,12 @@ def scan(args):
             "checks_sha256": side_hash.hexdigest() if args.checks else None,
             "scripts": {
                 p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in (Path(__file__), Path(checks.__file__), Path(checks.signals.__file__))
+                for p in (
+                    Path(__file__),
+                    Path(checks.__file__),
+                    Path(checks.signals.__file__),
+                    Path(review_plan.__file__),
+                )
             },
             "python": sys.version.split()[0],
             "seed": args.seed,
@@ -567,6 +598,8 @@ def scan(args):
             "targeted": targeted,
             "review_rows": review_rows(db, sample, targeted),
         }
+        if plan:
+            report.update(review_plan=plan, supplemental=additional)
         if passes:
             report["prior_pass_refs"] = prior_pass_refs(db, passes, report["review_rows"])
     report["audit_id"] = checks.digest(report).hex()
@@ -600,6 +633,8 @@ def load_reviews(paths, audit_id, selected):
             if not isinstance(ref, str) or ref not in selected or ref in seen:
                 raise ValueError(f"unknown or duplicate ref at review line {n}")
             seen.add(ref)
+            if audit_id is None and "row" not in item:
+                raise ValueError(f"supplemental decision needs the original record at {ref}")
             if "row" in item and checks.digest(item["row"]).hex() != selected[ref].get(
                 "row_sha256"
             ):
@@ -745,8 +780,19 @@ def summarize(args):
         "strata": strata,
         "targeted_only": decisions(targeted, reviews, rows),
     }
+    limits = review_plan.assess(report.get("review_plan", {}), summary)
+    if limits:
+        summary["limits"] = limits
+    bounds = summary["estimated_token_share_on_failed_rows"]["scored_tokens"]
+    if report.get("review_plan") and bounds:
+        summary["token_risk"] = review_plan.token_risk(report, reviews, bounds[0])
     print(json.dumps(summary, indent=2, sort_keys=True, ensure_ascii=False))
-    return int(not sampled or overall["pending"] > 0 or overall["uncertain"] > 0)
+    return int(
+        not sampled
+        or overall["pending"] > 0
+        or overall["uncertain"] > 0
+        or any(x["status"] != "within" for x in limits.values())
+    )
 
 
 def main(argv=None):
@@ -756,6 +802,7 @@ def main(argv=None):
         "scan", help="scan local training shards and prepare review forms"
     )
     scan_cmd.set_defaults(run=scan)
+    review_plan.options(scan_cmd)
     scan_cmd.add_argument(
         "train", nargs="+", type=Path, help="JSONL or JSONL.gz, one demonstration per line"
     )

@@ -13,6 +13,7 @@ from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
 
+import review_plan
 from aro_v5 import bundle, evidence, overlap
 from aro_v5.bundle import digest, inventory, load, pack, require, save, sha
 
@@ -27,6 +28,7 @@ def provenance(use_spans):
         AUDIT,
         HERE / "sft_checks.py",
         HERE / "sft_signals.py",
+        HERE / "review_plan.py",
         *sorted(directory.glob("*.py")),
     ]
     if use_spans:
@@ -74,6 +76,11 @@ def scan(plan, out, views, verified, adapted, held, identity):
     ]
     for previous in plan["prior_reviews"]:
         cmd.extend(["--prior-review", previous])
+    if plan["prebuild"]:
+        cmd.append("--prebuild")
+    if plan["review_plan"] is not None:
+        save(out / "review_plan.json", plan["review_plan"])
+        cmd.extend(["--review-plan", str(out / "review_plan.json")])
     if plan["include_text"]:
         cmd.append("--include-text")
     code = subprocess.run(cmd, check=False).returncode
@@ -101,6 +108,8 @@ def run(args):
     require(not out.is_relative_to(data.data), "put output outside the data bundle")
     out.mkdir(mode=0o700, exist_ok=False)
     design = {
+        "prebuild": args.prebuild,
+        "review_plan": load(args.review_plan) if args.review_plan else None,
         "seed": args.seed,
         "per_stratum": args.per_stratum,
         "examples": args.examples,
@@ -200,6 +209,7 @@ def main():
         default=2048,
         help="capability panel body plus one seed token must fit",
     )
+    review_plan.options(parser)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--per-stratum", type=int, default=20)
     parser.add_argument("--examples", type=int, default=2)

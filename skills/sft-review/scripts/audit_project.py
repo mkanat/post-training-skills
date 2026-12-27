@@ -197,6 +197,10 @@ def packed(args, out, bundle):
     ]
     for previous in args.prior_review:
         cmd.extend(["--prior-review", str(previous.resolve(strict=True))])
+    if args.prebuild:
+        cmd.append("--prebuild")
+    if args.review_plan:
+        cmd.extend(["--review-plan", str(args.review_plan.resolve(strict=True))])
     if not args.redact:
         cmd.append("--include-text")
     if args.skip_spans:
@@ -247,6 +251,8 @@ def portable(args, out, root):
                 label=label,
                 seed=args.seed,
                 per_stratum=args.per_stratum,
+                prebuild=args.prebuild,
+                review_plan=args.review_plan,
                 examples=args.examples,
                 include_text=not args.redact,
             )
@@ -362,6 +368,12 @@ def finish(out, rubric):
         absent, packed_counts = packed_findings(base)
         if absent:
             gaps.append(f"{len(absent)} optional splits missing.")
+    limits = summary.get("limits", {})
+    unresolved = [
+        name for name, rule in limits.items() if rule["status"] in {"missing", "unresolved"}
+    ]
+    if unresolved:
+        gaps.append("Cannot determine whether limits are met for " + ", ".join(unresolved) + ".")
     findings = bool(flags or failures or any(packed_counts.values()))
     state = "incomplete" if gaps else ("findings" if findings else "reviewed sample")
     deletion = train["issues"].get("filesystem_deletion_code", 0)
@@ -473,8 +485,65 @@ def finish(out, rubric):
                 "Ranges reflect uncertain judgments only. A few long examples can dominate a small sample.",
             ]
         )
+    if risk := summary.get("token_risk"):
+        lines.extend(["", "### Sources contributing to the lower scored-token estimate", ""])
+        for source, contribution in sorted(
+            risk["lower_by_source"].items(), key=lambda pair: -pair[1]
+        ):
+            if contribution:
+                lines.append(f"- {source} adds {contribution * 100:.2f} percentage points.")
+        if omission := risk["largest_drop"]:
+            lines.extend(
+                [
+                    "",
+                    f"Omitting just `{omission['ref']}` from its sample, keeping population "
+                    f"weights fixed, lowers the estimate to {omission['lower_without_row']:.2%}. "
+                    "Keep the original estimate for the decision.",
+                ]
+            )
+    if plan := report.get("review_plan"):
+        lines.extend(
+            [
+                "",
+                "## Frozen review plan",
+                "",
+                f"The random sample includes {len(report['supplemental'])} additional blind draws. "
+                "All prior matches and test workload leads are in the review queues.",
+            ]
+        )
+        if limits:
+            lines.extend(
+                ["", "| Measure | Limit | Observed range | Status |", "| --- | ---: | ---: | --- |"]
+            )
+        for name, rule in limits.items():
+            is_rate = name in ("rows", "scored_tokens") or name.endswith("/sample")
+            fmt = ".2%" if is_rate else "d"
+            limit = format(rule["limit"], fmt)
+            span = rule["range"]
+            observed = (
+                "Unavailable"
+                if span is None
+                else " to ".join(dict.fromkeys(format(val, fmt) for val in span))
+            )
+            lines.append(f"| `{name}` | {limit} | {observed} | {rule['status']} |")
+        if plan["prebuild"]:
+            lines[0] = "# SFT pre-build pilot"
+            if gaps or failures or coverage["any_fail"] or any(packed_counts.values()):
+                decision = "**Hold the full build.**"
+            elif flags:
+                decision = "**Investigate flagged records before building.**"
+            else:
+                decision = "**Pilot reviewed.** Verify independent replay and recipe coverage before building."
+            lines[2:2] = [decision, ""]
+            lines.extend(
+                [
+                    "",
+                    "This pilot cannot establish the quality or reproducibility of the final packed corpus.",
+                ]
+            )
     if previous := report.get("prior_reviews"):
         n = sum(review["failed"] for review in previous.values())
+        disputed = sum(review.get("uncertain", 0) for review in previous.values())
         remaining = sum(review["pending"] for review in previous.values())
         lines.extend(
             [
@@ -482,6 +551,7 @@ def finish(out, rubric):
                 "## Previous reviews",
                 "",
                 f"Compared {n:,} failures across {len(previous)} prior audits. "
+                f"Earlier reviewers marked {disputed:,} cases uncertain. "
                 + f"{remaining:,} previous decisions were pending.",
                 "Inspect `prior_` matches in context. Each new example needs its own verdict.",
             ]
@@ -537,8 +607,8 @@ def finish(out, rubric):
 
 def run(args):
     if args.finish:
-        if args.prior_review:
-            raise ValueError("use --prior-review when scanning the new data, before --finish")
+        if args.prior_review or args.prebuild or args.review_plan:
+            raise ValueError("choose the plan and --prior-review when scanning, before --finish")
         return finish(args.finish.resolve(strict=True), args.rubric)
     root = args.project.resolve(strict=True)
     args.train = [p.resolve(strict=True) for p in args.train]
@@ -577,6 +647,7 @@ def run(args):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
+    audit.review_plan.options(cli)
     cli.add_argument("project", nargs="?", type=Path, default=Path.cwd())
     cli.add_argument("--train", nargs="+", type=Path, default=[])
     cli.add_argument("--heldout", nargs="+", type=Path, default=[])

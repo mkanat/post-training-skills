@@ -226,15 +226,26 @@ def batch(report, args):
 
 
 def collect(report, args):
-    """Carry prior reviews only with explicit consent and an unchanged draw and record."""
+    """Require the same inputs and draw. Separately saved planned extras need their full text."""
     previous = audit.read_report(args.previous_report) if args.previous_report else report
     old_id = previous["audit_id"]
+    extras = set(report.get("supplemental", [])) if args.supplemental else set()
+    if args.supplemental and (
+        not args.previous_report or not extras or extras.intersection(previous["review_rows"])
+    ):
+        raise ValueError("supply a separate planned draw outside the original review queues")
     if args.previous_report:
 
         def design(r):
             roster = [(e["role"], e["lines"], e["sha256"], e["invalid"]) for e in r["inputs"]]
             draw = [
-                (c["source"], c["domain"], c["stratum"], c["rows"], c["sample"])
+                (
+                    c["source"],
+                    c["domain"],
+                    c["stratum"],
+                    c["rows"],
+                    [ref for ref in c["sample"] if ref not in extras],
+                )
                 for c in r["strata"]
             ]
             return roster, r["seed"], r["per_stratum"], draw
@@ -254,6 +265,20 @@ def collect(report, args):
         if args.previous_report:
             entry["source_audit_id"] = old_id
         ledger.append(entry)
+    if args.supplemental:
+        selected_rows = {ref: report["review_rows"][ref] for ref in extras}
+        supplemental, hashes = audit.load_reviews([args.supplemental], None, selected_rows)
+        if supplemental.keys() != extras:
+            raise ValueError("incomplete supplemental draw")
+        for ref, item in supplemental.items():
+            ledger.append(
+                {
+                    "ref": ref,
+                    "audit_id": report["audit_id"],
+                    "source_ledger_sha256": hashes[0],
+                    **item,
+                }
+            )
     return ledger
 
 
@@ -279,6 +304,11 @@ def main():
     save.set_defaults(run=collect)
     save.add_argument("report", type=Path)
     save.add_argument("reviews", nargs="+", type=Path)
+    save.add_argument(
+        "--supplemental",
+        type=Path,
+        help="reconcile a complete predeclared extra draw with verified copies",
+    )
     save.add_argument(
         "--previous-report",
         type=Path,

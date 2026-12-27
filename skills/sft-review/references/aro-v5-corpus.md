@@ -41,6 +41,13 @@ intended roster and inspect `held.json` for any unsupported external split.
 
 ## Run and reproduce
 
+For a proposed recipe, first run the [pre-build review](prebuild.md) on the
+surviving data, new sources and generator previews. Use the original raw test
+fields for the suite audit. Before accepting a final packed candidate include
+`--review-plan "$plan"` and all earlier `--prior-review` paths. Complete every
+random and targeted decision, including the additional draws, in the same
+review. Check the plan's limits separately from strict repair replay.
+
 Run from the ARO checkout. Choose the seed and sample size before inspection.
 This example uses ten rows per stratum as a pilot. Keep the private work
 directory outside `DATA` and the source tree.

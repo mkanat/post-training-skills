@@ -46,15 +46,20 @@ dependencies. Avoid project startup hooks and automatic loading of remote code.
    reading data. Use a narrow authorized directory or explicit files for mixed
    storage. Keep locked evaluation material out unless access for this check is
    authorized.
-2. Choose the population and sampling plan before looking at answers. The
-   defaults draw up to 20 records per source, domain and stratum with seed 42,
-   plus up to two extra cases per issue. Choose a larger draw when a decision
-   needs a tighter bound. A pilot can expose a defect without establishing a
-   release threshold. For a new recipe, finish a blind sample on the final
-   offline candidate before recommending a release. Use a fresh seed after
-   tuning. Allocate enough independent review to high-exposure strata to answer
-   the decision. Any follow-up selected after looking at errors is diagnostic. A
-   zero-size draw supports mechanical replay only.
+2. For any proposed build or repair, do the [pre-build review](prebuild.md) now.
+   Use the pilot commands there, including the raw test audit before a builder
+   drops tests or executes code. For its final candidate, reuse the plan with a
+   fresh seed and omit `--prebuild`. Choose the population and sampling plan
+   before looking at answers. The basic scan draws up to 20 records per source,
+   domain and stratum with seed 42, plus up to two diagnostic cases per issue. A
+   planned scan adds blind draws in high-exposure cells and includes all prior
+   failure matches. Choose a larger draw when a decision needs a tighter bound.
+   A pilot can expose a defect without establishing a release threshold. For a
+   new recipe, finish a blind sample on the final offline candidate before
+   recommending a release. Use a fresh seed after tuning. Allocate enough
+   independent review to high-exposure strata to answer the decision. Any
+   follow-up selected after looking at errors is diagnostic. A zero-size draw
+   supports mechanical replay only.
 3. Run the [project scanner](../scripts/audit_project.py) with a trusted Python
    3.10+ interpreter. Set `SKILL` yourself to this skill's directory. A
    standard-library installation works for ordinary text files. No network,
@@ -141,9 +146,11 @@ python3 -B -E "$SKILL/scripts/audit_project.py" "$dataset" \
 ```
 
 The scanner verifies the previous decisions and selected examples against their
-original report. It compares only confirmed failures for recurrence flags. After
-sampling it also links exact verified earlier passes to selected rows. Keep
-`scan/report.json` private during the blind review. After adjudication inspect
+original report. It compares only confirmed failures for recurrence flags.
+`prior_uncertain` identifies an identical previously disputed example for fresh
+adjudication. It never counts as a failure on its own. After sampling it also
+links exact verified earlier passes to selected rows. Keep `scan/report.json`
+private during the blind review. After adjudication inspect
 `prior_pass_conflicts` for new failures on identical conversations. Redacted
 earlier passes without verifiable text are skipped. The scanner records decision
 hashes and counts in `prior_reviews` and reports any pending earlier decisions.

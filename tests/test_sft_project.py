@@ -75,6 +75,263 @@ class ProjectAuditTest(unittest.TestCase):
             [r["ref"] for r in found if "filesystem_deletion_code" in r["issues"]], ["1:4"]
         )
 
+    def test_costly_and_time_dependent_tests_surface_without_running_them(self):
+        marker = self.tmp / "ran"
+        programs = [
+            f"open({str(marker)!r}, 'w')\nassert count(['a' * 128] * 90000) == 90000",
+            "assert join(*(['word'] * 2_000_000)) == 'word' * 2000000",
+            "start = time.perf_counter()\nrun()\nassert time.perf_counter()-start < 0.5",
+            "assert count(['a' * 128] * 90) == 90",
+            "assert multiply(3, 2000000) == 3 * 2000000",
+            "assert parse('x * 2000000') == 'x'",
+        ]
+        rows = [
+            {"input": f"Compute item {i}", "output": "pass", "unit_tests": json.dumps([suite])}
+            for i, suite in enumerate(programs)
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, rows)))
+        self.invoke()
+        out = next(self.tmp.glob("sft-review-*"))
+        found = [json.loads(raw) for raw in (out / "scan/findings.jsonl").read_bytes().splitlines()]
+        self.assertEqual(
+            {r["ref"] for r in found if "python_large_test_expansion" in r["issues"]},
+            {"1:1", "1:2"},
+        )
+        self.assertEqual({r["ref"] for r in found if "python_clock_test" in r["issues"]}, {"1:3"})
+        self.assertFalse(marker.exists())
+
+    def test_pilot_extra_draw_is_part_of_review_replay_and_estimates(self):
+        data = [
+            {
+                "source": source,
+                "prompt": f"{source} {n}?",
+                "completion": f"{n}",
+                "scored_tokens": size,
+            }
+            for source, size in [("articles", 9), ("messages", 1)]
+            for n in range(5)
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, data)))
+        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Another?", "completion": "6"}))
+        plan = self.tmp / "limits.json"
+        plan.write_bytes(
+            line(
+                {
+                    "extra_per_source": {"articles": 2},
+                    "max_row_rate": 0.2,
+                    "max_token_share": 0.2,
+                    "source_limits": {"articles": {"forbid": ["merged"], "max_sample_rate": 0.25}},
+                }
+            )
+        )
+        out = self.tmp / "pilot"
+        self.invoke("--prebuild", "--review-plan", plan, "--out", out, "--per-stratum", "2")
+        report = load(out / "scan/report.json")
+        sample = out / "reviews/sample.jsonl"
+        selected = list(map(json.loads, sample.read_bytes().splitlines()))
+        self.assertEqual(len(selected), 6)
+        self.assertEqual(len({x["ref"] for x in selected}), 6)
+        extra = set(report["supplemental"])
+        self.assertEqual(len(extra), 2)
+        self.assertTrue(
+            all(x["row"]["source"] == "articles" for x in selected if x["ref"] in extra)
+        )
+        self.assertTrue(extra.isdisjoint(report["targeted"]))
+        for x in selected:
+            x.update(verdict="pass", evidence="Verified against source")
+        bad = next(x for x in selected if x["ref"] in extra)
+        sample.write_bytes(b"".join(line(x) for x in selected if x != bad))
+        self.invoke("--finish", out)
+        partial = load(out / "summary.json")
+        self.assertEqual(partial["sample"]["pending"], 1)
+        self.assertIsNone(partial["estimated_token_share_on_failed_rows"]["scored_tokens"])
+        bad.update(verdict="fail", evidence="Two roles in one turn", category="merged")
+        sample.write_bytes(b"".join(map(line, selected)))
+        plan.write_bytes(line({}))  # Later edits cannot change the frozen thresholds.
+        self.invoke("--finish", out)
+        result = load(out / "summary.json")
+        self.assertAlmostEqual(result["estimate_for_readable_train_rows"]["defect_rate"], 0.125)
+        self.assertAlmostEqual(
+            result["estimated_token_share_on_failed_rows"]["scored_tokens"][0], 0.225
+        )
+        self.assertEqual(result["limits"]["rows"]["status"], "within")
+        self.assertEqual(result["limits"]["scored_tokens"]["status"], "exceeded")
+        self.assertEqual(result["limits"]["articles/merged"]["status"], "exceeded")
+        self.assertEqual(result["limits"]["articles/sample"]["status"], "within")
+        self.assertEqual(result["sample"]["pending"], 0)
+        risk = result["token_risk"]
+        self.assertAlmostEqual(risk["lower_by_source"]["articles"], 0.225)
+        self.assertEqual(risk["largest_drop"]["ref"], bad["ref"])
+        self.assertAlmostEqual(risk["largest_drop"]["lower_without_row"], 0.0)
+        self.assertEqual(
+            load(out / "comparison.json")["sample"]["unflagged_failures"], [bad["ref"]]
+        )
+        new = self.tmp / "new"
+        self.invoke("--prebuild", "--prior-review", out, "--out", new)
+        self.assertEqual(load(new / "scan/report.json")["train"]["issues"]["prior_example"], 1)
+
+    def test_boundary_dispute_follows_identical_examples_without_assigning_a_failure(self):
+        data = [
+            {
+                "source": "exercises",
+                "prompt": f"Is the value at step {n} specified?",
+                "completion": "Yes",
+            }
+            for n in range(5)
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, data)))
+        plan = self.tmp / "limits.json"
+        plan.write_bytes(
+            line({"source_limits": {"exercises": {"max_sample_rate": 0.2}}, "max_token_share": 0.1})
+        )
+        out = self.tmp / "pilot"
+        self.invoke("--prebuild", "--review-plan", plan, "--out", out)
+        sample = out / "reviews/sample.jsonl"
+        decisions = list(map(json.loads, sample.read_bytes().splitlines()))
+        for item in decisions:
+            item.update(verdict="pass", evidence="Defined by the assignment.")
+        decisions[0].update(verdict="fail", category="missing", evidence="Missing definition.")
+        disputed = decisions[1]
+        disputed.update(verdict="uncertain", category="ambiguous", evidence="Depends on indexing.")
+        sample.write_bytes(b"".join(map(line, decisions)))
+        self.invoke("--finish", out)
+        limits = load(out / "summary.json")["limits"]
+        self.assertEqual(limits["exercises/sample"]["status"], "unresolved")
+        self.assertEqual(limits["scored_tokens"]["status"], "missing")
+        # The same short answer to a different question is no evidence of a dispute.
+        next_rows = [dict(disputed["row"], prompt="Was the input supplied?"), disputed["row"]]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, next_rows)))
+        new = self.tmp / "next"
+        self.invoke("--prior-review", out, "--per-stratum", "0", "--out", new)
+        queued = list(map(json.loads, (new / "reviews/targeted.jsonl").read_bytes().splitlines()))
+        self.assertEqual([(item["ref"], item["verdict"]) for item in queued], [("1:2", None)])
+        self.assertNotIn("prior_example", load(new / "scan/report.json")["train"]["issues"])
+
+    def test_pilot_uses_exposure_and_keeps_all_siblings_outside_the_rate(self):
+        data = [
+            {"source": s, "prompt": f"{s} {n}?", "completion": f"{s} {n}", "scored_tokens": size}
+            for s, size in [("alpha", 1), ("bravo", 3), ("charlie", 4), ("delta", 7)]
+            for n in range(35)
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, data)))
+        pilot = self.tmp / "pilot"
+        self.invoke("--prebuild", "--per-stratum", "2", "--out", pilot)
+        report = load(pilot / "scan/report.json")
+        self.assertEqual(
+            {s["source"]: len(s["sample"]) for s in report["strata"]},
+            {"alpha": 2, "bravo": 32, "charlie": 32, "delta": 32},
+        )
+        chosen = list(map(json.loads, (pilot / "reviews/sample.jsonl").read_bytes().splitlines()))
+        for x in chosen:
+            x.update(verdict="fail", evidence="Incorrect name", category="wrong_name")
+        (pilot / "reviews/sample.jsonl").write_bytes(b"".join(map(line, chosen)))
+        second = self.tmp / "repair"
+        self.invoke(
+            "--prebuild",
+            "--seed",
+            "123",
+            "--per-stratum",
+            "1",
+            "--prior-review",
+            pilot,
+            "--out",
+            second,
+        )
+        new = load(second / "scan/report.json")
+        sampled = {r for s in new["strata"] for r in s["sample"]}
+        diagnostic = set(new["targeted"])
+        self.assertTrue(sampled.isdisjoint(diagnostic))
+        self.assertTrue({x["ref"] for x in chosen} <= sampled | diagnostic)
+        self.assertEqual(load(second / "summary.json")["sample"]["selected"], len(sampled))
+
+    def test_suite_only_scan_covers_candidates_before_any_example_filter(self):
+        shard = self.data / "raw.jsonl"
+        records = [
+            {"cases": '["assert run([1] * 301)"]'},
+            {"cases": ["assert run(['abc'] * 100) == 100"]},
+            {"cases": []},
+            {"cases": ["import shutil\nshutil.rmtree('redacted-path')"]},
+        ]
+        shard.write_bytes(b"".join(map(line, records)))
+        out = self.tmp / "raw-audit"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-S",
+                SCRIPT.with_name("audit_suites.py"),
+                shard,
+                "--field",
+                "cases",
+                "--max-expansion",
+                "300",
+                "--out",
+                out,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(load(out / "report.json")["inputs"][0]["rows"], 4)
+        findings = (out / "findings.jsonl").read_bytes()
+        self.assertNotIn(b"redacted-path", findings)
+        self.assertEqual(
+            {x["ref"]: x["issues"] for x in map(json.loads, findings.splitlines())},
+            {
+                "1:1": ["python_large_test_expansion"],
+                "1:3": ["missing_test_suite"],
+                "1:4": ["filesystem_deletion_code"],
+            },
+        )
+
+    def test_uncached_pilot_receipts_distinguish_drift_from_resource_failures(self):
+        first, second = self.tmp / "a", self.tmp / "b"
+
+        def receipt(name, reason):
+            return {
+                "row_id": name,
+                "program_sha256": hashlib.sha256(name.encode()).hexdigest(),
+                "tests_sha256": hashlib.sha256(b"suite").hexdigest(),
+                "seeds": [6, 9],
+                "seed_reasons": {"6": "pass", "9": reason},
+                "verdict": reason == "pass",
+                "accepted": reason == "pass",
+            }
+
+        def run(left, right, status):
+            first.write_bytes(b"".join(map(line, left)))
+            second.write_bytes(b"".join(map(line, right)))
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-S",
+                    SCRIPT.with_name("compare_builds.py"),
+                    "--admissions",
+                    first,
+                    second,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, status, proc.stderr + proc.stdout)
+            if status != 2:
+                return json.loads(proc.stdout)
+            return {}
+
+        a, b = receipt("a", "pass"), receipt("b", "test_fail")
+        self.assertEqual(run([a, b], [b, a], 0)["rows"], 2)
+        # Totals are identical but different rows passed.
+        result = run([a, b], [receipt("b", "pass"), receipt("a", "test_fail")], 1)
+        self.assertEqual(result["changed"], 2)
+        slow = receipt("a", "wall_timeout")
+        self.assertEqual(run([slow], [slow], 1)["unresolved"], 1)
+        self.assertEqual(run([a], [dict(a, accepted=False)], 1)["changed"], 1)
+        self.assertEqual(run([a], [dict(a, tests_sha256="a" * 64)], 1)["changed"], 1)
+        run([a], [dict(a, seed_reasons={"6": "pass"})], 2)
+        run([], [], 2)
+        run([a, a], [a], 2)
+
     def test_discovery_from_checkout_without_any_training_framework(self):
         records = [
             {

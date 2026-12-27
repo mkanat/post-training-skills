@@ -68,6 +68,512 @@ class AuditTest(unittest.TestCase):
         result = self.cli("summarize", "run/report.json", "reviews", "--rubric", "v1", code=code)
         return json.loads(result.stdout) if code != 2 else {}
 
+    def test_pilot_flags_crossed_context_and_preserves_compatible_combinations(self):
+        cases = [
+            (
+                "event_time_conflict",
+                "Draft an update ahead of the board meeting.",
+                "Tests passed during the board meeting.",
+                "Tests passed during the last inspection.",
+            ),
+            (
+                "audience_handoff",
+                "Write a checklist for incoming technicians.",
+                "Tell the incoming crew about pending jobs.",
+                "Ask the outgoing crew for open jobs.",
+            ),
+            (
+                "location_dependent_activity",
+                "Describe an ocean swim at our center in Denver.",
+                "Swim across the bay.",
+                "Travel to the coast for the outing.",
+            ),
+            (
+                "daily_one_time_step",
+                "Cover daily routines during renovations.",
+                "Check each morning before installing the foundation.",
+                "Each morning, check the safety harness.",
+            ),
+            (
+                "weak_key_term",
+                "Highlight two key terms in italics.",
+                "This *helps* tire *pressure*.",
+                "Compare *tire pressure* and *wheel alignment*.",
+            ),
+            (
+                "possible_missing_task",
+                "Your answer must contain four sentences. Your response should contain a title.",
+                "Here is the information you wanted.",
+                None,
+            ),
+            (
+                "missing_keyword",
+                "Include keywords [care, plan, hire].",
+                "We plan to care about hiring.",
+                "Plan to hire with care.",
+            ),
+            (
+                "apparent_word_count",
+                "Never use more than 3 words in the response.",
+                "I certainly can help.",
+                "I can help.",
+            ),
+        ]
+        rows = []
+        for _, prompt, problem, valid in cases:
+            rows.append({"prompt": prompt, "answer": problem})
+            better = prompt if valid else prompt + " Explain evaporation."
+            rows.append({"prompt": better, "answer": valid or "Water evaporates as it warms."})
+        self.write("train", rows)
+        self.scan()
+        flags = self.findings()
+        for j, (issue, *_) in enumerate(cases):
+            with self.subTest(issue):
+                self.assertIn(issue, flags.get(f"1:{2 * j + 1}", {}))
+                self.assertNotIn(issue, flags.get(f"1:{2 * j + 2}", {}))
+
+    def test_pilot_role_merges_include_continuations_but_exclude_source_material(self):
+        draft = "The lighthouse keeper watched the rain. " * 14
+        question = "What kinds of tools can you use?"
+        intro = "I can help you with the following tasks and services. "
+        self.write(
+            "train",
+            [
+                {
+                    "prompt": "Write a short story about a lighthouse.\n\n" + draft,
+                    "answer": "Let's go further into the keeper's backstory.",
+                },
+                {
+                    "prompt": "Critique this short story:\n\n" + draft,
+                    "answer": "The story needs tension.",
+                },
+                {
+                    "prompt": "You are an AI assistant. " + question + "\n\n" + intro * 4,
+                    "answer": intro * 4,
+                },
+                {
+                    "prompt": "Could we expand the story?\n\nCould we add another twist?\n\nYes, we can. "
+                    + draft,
+                    "answer": "To develop the twist, add a visitor.",
+                },
+                {
+                    "prompt": "Write a reply to the following email.\n\n" + draft,
+                    "answer": "Thanks for the news.",
+                },
+                {
+                    "prompt": "Write a poem about the coast.\n\n"
+                    + draft
+                    + "\n\nNow finish the poem.",
+                    "answer": draft + "The clouds moved on.",
+                },
+                {
+                    "prompt": "Write an opening scene.\n\nHere's some details to consider.\n"
+                    + draft,
+                    "answer": draft,
+                },
+                {
+                    "prompt": "Answer the following question. What can a keeper do?\n\nHere are some options. "
+                    + draft,
+                    "answer": '"Here are some options. ' + draft + '"',
+                },
+                {
+                    "prompt": "Edit the following question and reply.\n\nHere are some options. "
+                    + draft,
+                    "answer": "Consider adding the question first.",
+                },
+            ],
+        )
+        self.scan()
+        self.assertEqual(
+            {ref for ref, issues in self.findings().items() if "possible_merged_turn" in issues},
+            {"1:1", "1:3", "1:4", "1:8"},
+        )
+
+    def test_contract_edge_probes_distinguish_alternative_implementations(self):
+        cases = [
+            (
+                "python_recursion_bound",
+                "Recursively scan a sequence of length up to 2000.",
+                "def f(x): return f(x[1:]) if x else 0",
+                "def f(x): return f(x[:len(x)//2]) if x else 0",
+            ),
+            (
+                "python_integer_boolean",
+                "Reject invalid input unless it is an integer.",
+                "def f(x): return isinstance(x, int)",
+                "def f(x): return type(x) is int",
+            ),
+            (
+                "python_ascii_only",
+                "Keep alphanumeric characters from this Unicode string.",
+                "def f(x): return re.sub('[^A-Za-z0-9]', '', x)",
+                "def f(x): return ''.join(c for c in x if c.isalnum())",
+            ),
+            (
+                "python_end_anchor",
+                "Validate that a filename contains only digits.",
+                r"def f(x): return re.match(r'^\d+$', x)",
+                r"def f(x): return re.fullmatch(r'\d+', x)",
+            ),
+            (
+                "python_empty_filter",
+                "Return strings with at least one non-digit character.",
+                "def f(xs): return [s for s in xs if not s.isdigit()]",
+                "def f(xs): return [s for s in xs if s and not s.isdigit()]",
+            ),
+            (
+                "python_empty_group",
+                "Return the average per station, or zero if a station has no readings.",
+                "def average(readings):\n"
+                " totals = {}\n"
+                " for station, value in readings:\n"
+                "  totals.setdefault(station, [0, 0])\n"
+                "  totals[station][0] += value\n"
+                "  totals[station][1] += 1\n"
+                " return {k: t[0] / t[1] if t[1] else 0 for k, t in totals.items()}",
+                "def average(readings):\n"
+                " return {k: sum(v)/len(v) if v else 0 for k, v in readings.items()}",
+            ),
+            (
+                "python_distinct_indices",
+                "Find a triplet with distinct indices.",
+                "def f(xs): return any(x+y in set(xs) for x in xs for y in xs)",
+                "from itertools import permutations\n"
+                "def f(xs): return any(x+y == z for x,y,z in permutations(xs,3))",
+            ),
+            (
+                "python_string_growth",
+                "Concatenate strings in O(n) time.",
+                "def f(xs):\n s=''\n for x in xs: s += x\n return s",
+                "def f(xs): return ''.join(xs)",
+            ),
+        ]
+        rows = [
+            {"prompt": prompt, "answer": f"```python\n{program}\n```"}
+            for _, prompt, bad, good in cases
+            for program in (bad, good)
+        ]
+        rows.append(
+            {
+                "prompt": "Move non-digit characters to the beginning of a string.",
+                "answer": "```python\ndef first(s):\n"
+                " return ''.join(c for c in s if not c.isdigit()) + ''.join(c for c in s if c.isdigit())\n```",
+            }
+        )
+        self.write("train", rows)
+        self.scan()
+        found = self.findings()
+        self.assertNotIn("python_empty_filter", found.get(f"1:{len(rows)}", {}))
+        for i, (flag, *_) in enumerate(cases):
+            with self.subTest(flag):
+                self.assertIn(flag, found.get(f"1:{i * 2 + 1}", {}))
+                self.assertNotIn(flag, found.get(f"1:{i * 2 + 2}", {}))
+
+    def test_derivations_and_diagrams_need_independent_evidence(self):
+        problems = [
+            (
+                "unsolicited_rounding",
+                "Find the volume.",
+                "We round to the nearest liter. " + r"\boxed{3}",
+                "Round to the nearest liter.",
+            ),
+            (
+                "diagram_assumption",
+                "In the diagram, find the area. [asy]draw(A--B);[/asy]",
+                "The diagram shows that the sides are equal. " + r"\boxed{6}",
+                "Find the area of an equilateral triangle.",
+            ),
+            (
+                "power_base_case",
+                "Given a sequence, find the missing value.",
+                r"We have $a_1 = 3^1 = 3$. In general $a_n = 3^{n-1}$. Thus \boxed{2}.",
+                None,
+            ),
+        ]
+        rows = []
+        for _, prompt, answer, valid in problems:
+            rows.append({"prompt": prompt, "answer": answer})
+            rows.append(
+                {
+                    "prompt": valid or prompt,
+                    "answer": answer if valid else answer.replace("3^1 = 3", "1"),
+                }
+            )
+        self.write("train", rows)
+        self.scan()
+        found = self.findings()
+        for i, (flag, *_) in enumerate(problems):
+            with self.subTest(flag):
+                self.assertIn(flag, found.get(f"1:{i * 2 + 1}", {}))
+                self.assertNotIn(flag, found.get(f"1:{i * 2 + 2}", {}))
+
+    def test_tool_arguments_must_be_supported_by_visible_context(self):
+        def call(n, args, name="search"):
+            return {
+                "role": "assistant",
+                "tool_calls": [{"id": str(n), "name": name, "arguments": args}],
+            }
+
+        def reply(n, text="{}"):
+            return {"role": "tool", "tool_call_id": str(n), "content": text}
+
+        def user(s):
+            return {"role": "user", "content": s}
+
+        def record(*turns):
+            return {"messages": [*turns, {"role": "assistant", "content": "Done."}]}
+
+        request = user("Find comedies from this year.")
+        movie = call(1, {"release_year": 2023})
+        logs = {
+            "messages": [{"text": "The packet arrived at noon."}, {"text": "No acknowledgment."}]
+        }
+        next_search = user("Have you got any other suggestions?")
+        self.write(
+            "train",
+            [
+                record(request, movie, reply(1)),
+                record(
+                    {"role": "system", "content": "Today is 2023-11-21."}, request, movie, reply(1)
+                ),
+                record(user("Films from the '80s."), call(1, {"release_year": 1980}), reply(1)),
+                record(user("Films after 2017."), call(1, {"year": 2017}), reply(1)),
+                record(user("Films from 2017."), call(1, {"year": 2017}), reply(1)),
+                record(user("Group the messages by type."), call(1, logs), reply(1)),
+                record(
+                    user("Group the messages by type."),
+                    call(1, {}, "fetch"),
+                    reply(1, json.dumps(logs)),
+                    call(2, logs),
+                    reply(2),
+                ),
+                record(
+                    user("Show comedies."),
+                    call(1, {"genre": "comedy"}),
+                    reply(1),
+                    next_search,
+                    call(2, {"genre": "comedy"}),
+                    reply(2),
+                ),
+                record(
+                    user("Show comedies."),
+                    call(1, {"genre": "comedy"}),
+                    reply(1),
+                    next_search,
+                    call(2, {"genre": "comedy", "page": 2}),
+                    reply(2),
+                ),
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for issue, expected in [
+            ("relative_year_without_date", {1}),
+            ("decade_as_single_year", {3}),
+            ("year_range_as_equality", {4}),
+            ("unsupported_tool_data", {6}),
+            ("repeated_request_for_alternatives", {8}),
+        ]:
+            with self.subTest(issue):
+                self.assertEqual(
+                    {ref for ref, codes in findings.items() if issue in codes},
+                    {f"1:{i}" for i in expected},
+                )
+
+    def test_instructions_and_transforms_preserve_evidence(self):
+        def task(system, question, answer, reasoning=None):
+            return {
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": question},
+                    {"role": "assistant", "content": answer, "reasoning": reasoning},
+                ]
+            }
+
+        source = "How about Wednesday at noon? Let me know if that works."
+        brief = "Provide an objective summary of the input text."
+        rewrite = "Rewrite the input text to sound more formal."
+        self.write(
+            "train",
+            [
+                task(brief, source, "She confirms the Wednesday meeting."),
+                task(brief, source, "She proposes Wednesday at noon."),
+                task(
+                    rewrite,
+                    "I have been testing the pump.",
+                    "Over the past few months, I tested the pump.",
+                ),
+                task(
+                    rewrite,
+                    "I have been testing the pump for the past few months.",
+                    "Over the past few months, I tested the pump.",
+                ),
+                task(
+                    "Respond clearly.",
+                    "List ingredients.",
+                    "**Honey** and oats.",
+                    "Avoid any markdown.",
+                ),
+                task(
+                    "Respond clearly.", "List ingredients.", "**Honey** and oats.", "Use markdown."
+                ),
+                task("Respond clearly.", "Compile the results in JSON format.", "**Results**"),
+                task("Respond clearly.", "Compile the results in JSON format.", '{"items":[]}'),
+                task(
+                    "Respond clearly.",
+                    "Where is my order?",
+                    "I'll look up the latest delivery status for you.",
+                ),
+                task(
+                    "Respond clearly.",
+                    "Where is my order?",
+                    "You can look up the latest delivery status online.",
+                ),
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for code, n in [
+            ("proposal_as_confirmation", 1),
+            ("unsupported_timeframe", 3),
+            ("reasoning_format_conflict", 5),
+            ("apparent_missing_json_container", 7),
+            ("external_action_without_tool", 9),
+        ]:
+            with self.subTest(code):
+                self.assertEqual(
+                    {ref for ref, issues in findings.items() if code in issues}, {f"1:{n}"}
+                )
+
+    def test_quoting_and_local_constraints_have_distinct_scopes(self):
+        cases = [
+            (
+                "exact_phrase_choice",
+                'Use one of the following exact phrases: "green", "go now".',
+                "Green",
+                "go now",
+            ),
+            (
+                "exact_sentence_ending",
+                'End the story with the exact sentence: "She said, \u0027Stop!\u0027"',
+                'She said, "Stop!"',
+                "She said, 'Stop!'",
+            ),
+            (
+                "paragraph_keyword_count",
+                'Each paragraph should contain the keywords "oak" and "elm" exactly once.',
+                "Oak, oak.\n\nElm, elm.",
+                "Oak, elm.\n\nElm, oak.",
+            ),
+            (
+                "apparent_word_count",
+                "The speech should be exactly 4 words in length.",
+                "It is fine.",
+                "It is fine now.",
+            ),
+            (
+                "apparent_sentence_count",
+                "Describe this panorama in 2 sentences.",
+                "Sky. Sea. Sand.",
+                "Sky above. Sea below.",
+            ),
+            (
+                "list_without_bullets",
+                "Format the guide in 2 numbered bullet lists.",
+                "1. Lunch\n- Soup\n2. Dinner\n```\n- code\n```",
+                "1. Lunch\n- Soup\n2. Dinner\n- Rice",
+            ),
+        ]
+        self.write(
+            "train", [{"prompt": p, "answer": a} for _, p, bad, good in cases for a in (bad, good)]
+        )
+        self.scan()
+        flags = self.findings()
+        for i, (issue, *_) in enumerate(cases):
+            with self.subTest(issue):
+                self.assertIn(issue, flags.get(f"1:{i * 2 + 1}", {}))
+                self.assertNotIn(issue, flags.get(f"1:{i * 2 + 2}", {}))
+
+    def test_recover_prespecified_extra_decisions_only_on_the_same_corpus(self):
+        self.write("train", [{"prompt": str(n), "answer": "item " + str(n)} for n in range(5)])
+        self.scan("--include-text", "--per-stratum", "2", out="old")
+        old = self.root / "old"
+        self.write("primary", [decision(x, "pass") for x in read(old / "sample.jsonl")])
+        new = self.scan("--prebuild", "--per-stratum", "2", "--include-text")
+        external = [
+            {k: v for k, v in decision(x, "fail").items() if k != "audit_id"}
+            for x in read(self.out / "sample.jsonl")
+            if x["ref"] in new["supplemental"]
+        ]
+
+        def recover(data, status):
+            self.write("extra", data)
+            self.review(
+                "collect",
+                "run/report.json",
+                "primary",
+                "--previous-report",
+                "old/report.json",
+                "--supplemental",
+                "extra",
+                "--out",
+                "recovered",
+                code=status,
+            )
+
+        recover(external[:-1], 2)
+        recover([dict(x, row={"prompt": "invented", "answer": "guess"}) for x in external], 2)
+        recover([{k: v for k, v in x.items() if k != "row"} for x in external], 2)
+        recover(external, 0)
+        merged = read(self.root / "recovered")
+        totals = self.summarize(merged)["sample"]
+        self.assertEqual((totals["pass"], totals["fail"], totals["pending"]), (2, 3, 0))
+        self.assertFalse(any("row" in item for item in merged))
+        self.assertEqual(
+            {x["source_ledger_sha256"] for x in merged if x["ref"] in new["supplemental"]},
+            {hashlib.sha256((self.root / "extra").read_bytes()).hexdigest()},
+        )
+
+    def test_planned_rescan_keeps_old_diagnostics_separate_and_bound(self):
+        self.write(
+            "train",
+            [
+                {"prompt": "Calculate an example for " + str(i), "answer": f"1 + 1 = {100 + i}"}
+                for i in range(10)
+            ],
+        )
+        old = self.scan("--per-stratum", "1", "--examples", "3", "--include-text", out="old")
+        self.assertEqual(len(old["targeted"]), 3)
+        self.write("plan.json", [{"extra_per_source": {}}])
+        new = self.scan(
+            "--review-plan",
+            "plan.json",
+            "--expect",
+            "old/report.json",
+            "--per-stratum",
+            "1",
+            "--examples",
+            "0",
+            "--include-text",
+        )
+        self.assertCountEqual(new["targeted"], old["targeted"])
+        self.assertEqual(len(new["strata"][0]["sample"]), 1)
+        self.write(
+            "diagnostics", [decision(x, "fail") for x in read(self.root / "old/targeted.jsonl")]
+        )
+        self.review(
+            "collect",
+            "run/report.json",
+            "diagnostics",
+            "--previous-report",
+            "old/report.json",
+            "--out",
+            "carried",
+        )
+        totals = self.summarize(read(self.root / "carried"), code=1)
+        self.assertEqual(totals["targeted_only"]["fail"], 3)
+        self.assertEqual(totals["sample"]["fail"], 0)
+
     def test_overlap_context_and_exposure(self):
         row = {
             "source": "a",

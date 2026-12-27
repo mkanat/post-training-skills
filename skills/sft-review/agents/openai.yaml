@@ -3,6 +3,6 @@ interface:
   short_description:
     "Audit and repair SFT corpora, training pipelines and evals"
   default_prompt:
-    "Use $sft-review to audit this project. Find its SFT data, review training
-    examples and check the training and evaluation code. Report evidence and
-    remaining gaps."
+    "Use $sft-review to audit this project. Check raw sources and pilot proposed
+    recipes before a full build. Review demonstrations, training and evaluation
+    code. Report evidence and remaining gaps."

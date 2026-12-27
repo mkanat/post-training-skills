@@ -240,29 +240,44 @@ counterexamples, and count the union of affected records before summing tokens.
   scoped counts, unresolved slots, literal brackets interrupting words, and
   language changes. A script or a bracket alone is weak evidence. Check for
   invented conversation history in reasoning and for promises without an
-  available capability.
+  available capability. Check for a complete task before counting words,
+  sentences, bullet items, exact endings or phrases within each required
+  paragraph. Compare adjacent turns for answers attributed to the speaker who
+  requested them. For generated examples, check the
+  [template combinations](prebuild.md#review-decide-and-verify).
 - **Programs.** Write down the required input interface and output channel.
   Exercise both with independent cases inside the verified boundary. Try
   punctuation inside tokens, boolean versus numeric JSON values, empty and
   nested structures, and sample inputs that distinguish a function return from
   program output. Verify the exact transformed program against the
   specification. Record which rows had only syntax, examples, upstream tests or
-  genuinely independent checks.
+  genuinely independent checks. Inspect bounds on recursion and repeated work,
+  reuse of the same index, empty collections and strings, unreachable guards,
+  Unicode and whole-string validation including trailing newlines. Verify that
+  refactoring inputs exist in context. Establish the contract before grading
+  type restrictions, complexity claims or unspecified edge cases.
 - **Math.** Solve the stated problem. Look for an appended replacement question,
   missing parameters silently supplied, incompatible integer counts and repeated
   rounding. Recompute exact equalities before inspecting the boxed result. Later
   approximate wording cannot make a false exact equality true. Distinguish a
-  stated rounding rule from an invented one.
+  stated rounding rule from an invented one. Substitute recurrence base cases,
+  reconstruct diagram constraints and enumerate small probability spaces. Check
+  whether the premise admits the claimed outcomes.
 - **Tools.** Read argument descriptions and trace values to prior evidence.
   Check a scalar year against a range, a title against the requested person, and
   every parallel update against the time its inputs became known. Distinguish a
   search result from authority to act. Verify claimed success, returned
-  payloads, simulated placeholders and the requested final serialization.
+  payloads, simulated placeholders and the requested final serialization. Trace
+  nested records, file paths, relative dates and identifiers to evidence visible
+  before the call. Check whether a repeated query can actually supply the
+  alternatives requested.
 - **Factual and rewritten text.** Align key claims, attribution, quantities,
   qualifications and omissions against the source. Check dates and actual
   support for changing facts, software instructions and safety advice. Trace
   each material claim to evidence or mark it unresolved. Inspect persona and
-  task fidelity beyond a matching opener.
+  task fidelity beyond a matching opener. Check every edit explanation against
+  the source and result. Preserve the difference between a suggestion and a
+  confirmed plan. Reconstruct each step of multi-document answers.
 
 For every confirmed family, test a changed prompt with the same problem and a
 similar valid example. Compare historical failures, passes and uncertain cases.
@@ -345,6 +360,12 @@ examples. It ranks physical occurrences by SHA-256 of seed and location.
 Duplicate occurrences count separately. A fixed roster and seed reproduce the
 draw. Choose an independent seed once. Never reroll to obtain cleaner samples.
 
+For a proposed build and the eventual candidate, use the
+[frozen plan](prebuild.md#freeze-the-review-plan). The scanner draws any extras
+within each cell from the remaining rows ranked by SHA-256 of `seed+1:ref`
+(decimal next seed, colon and physical reference). They join the primary sample
+before looking at any verdict. Keep later diagnostic expansions separate.
+
 Size the review to the question. In a large stratum, 59 draws give at least a
 95% chance of seeing a defect present in 5% of rows, since `0.95^59 < 0.05`. For
 1% use 299. The default 20 is a pilot. To audit unique families, create another
@@ -369,9 +390,10 @@ or substitute easier cases.
    resolve against evidence and submit one final decision per row. Keep
    unresolved cases uncertain.
 5. Investigate `targeted.jsonl` separately. It draws up to `--examples`
-   additional rows per issue outside the sample. Follow confirmed defects to
-   siblings, unflagged neighbors and the earliest faulty transformation. Expand
-   reproducible checks across the population.
+   additional rows per issue outside the sample. A planned scan also queues all
+   previous failure matches and oversized, clock-related or unparsed test work.
+   Follow confirmed defects to siblings, unflagged neighbors and the earliest
+   faulty transformation. Expand reproducible checks across the population.
 
 ### Work in batches
 
@@ -415,6 +437,19 @@ hashes. Both scans need `--include-text`. Keep the original ledgers and the
 transferred source audit IDs. Reassess decisions if new evidence affects them.
 Never transfer reviews to a rebuilt or modified corpus.
 
+For older audits with a **separate predeclared extra draw**, first reproduce
+both draws on the identical inputs. Supply the prior scan report to
+`audit_corpus.py scan --expect OLD/report.json` along with `--review-plan` and
+the original seed. This preserves older targeted cases when new findings change
+which examples reach the per-issue cap. Use the same held-out order. For an
+original extra ledger outside both old queues, add `--supplemental EXTRA.jsonl`
+to `collect` with `--previous-report`. Each line needs the physical `ref`,
+original `row`, verdict, evidence and any required category. This option accepts
+only a complete independently recorded draw without an audit ID. It verifies
+every copy against the new selection and records the ledger digest. Keep new
+diagnostics pending until reviewed. An opportunistic follow-up cannot be
+promoted into the random sample.
+
 ### Example rubric for whole demonstrations
 
 Adapt this to the requested behavior before drawing the sample.
@@ -446,10 +481,10 @@ python3 -B "$review" compare "$work/scan/report.json" \
 
 Omit the targeted file if needed. Duplicate, foreign or unknown review IDs and
 altered copies of selected rows are errors. Missing rows remain pending. Exit 1
-means the random sample is empty or unresolved. Read the counts even when the
-command exits 0. `exposure_by_verdict` counts known tokens on whole selected
-rows. It cannot identify which tokens were wrong or estimate the effect on the
-model.
+means the random sample is empty or unresolved, or a planned limit is exceeded,
+unresolved or missing. Read the counts even when the command exits 0.
+`exposure_by_verdict` counts known tokens on whole selected rows. It cannot
+identify which tokens were wrong or estimate the effect on the model.
 
 `estimated_token_share_on_failed_rows` estimates the fraction of scored or
 stepped tokens carried by demonstrations with a material defect. For each
@@ -464,6 +499,12 @@ bound sampling error. This ratio estimator is exact for a fully judged census,
 and can be biased or unstable in small samples. It attributes whole
 demonstrations, so never interpret it as the share of incorrect individual
 tokens.
+
+For planned reviews with a token estimate, `token_risk.lower_by_source`
+partitions the lower estimate by source. `largest_drop` shows how far the
+estimate would fall if one influential failure were omitted from a non-census
+sample, holding cell weights fixed. The globally longest row may have little
+influence in a small cell. Always report the actual estimate.
 
 Use `compare` after review to see where automation and whole-demonstration
 judgments diverge. If the scan used `--checks`, pass the same file to `compare`.

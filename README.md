@@ -27,6 +27,12 @@ adapts to your loader and
 including examples that passed the automated checks. No data preparation is
 required when the agent can read the inputs.
 
+For a proposed build the agent
+[checks the recipe before the full build](skills/sft-review/references/prebuild.md).
+It examines raw test suites without executing them, reviews a blind sample of
+proposed training examples and checks whether independent runs select the same
+records when verification receipts are available.
+
 [Read the SFT failure guide](skills/sft-review/references/sft-failure-report.md)
 
 ### [`preference-review`](skills/preference-review/SKILL.md) · Preference training

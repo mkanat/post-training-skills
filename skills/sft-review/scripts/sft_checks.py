@@ -183,11 +183,16 @@ def _check_call(call, declarations, view, user, *, compare):
         view.flags.add("invalid_tool_arguments")
         return name
     if compare and args:
-        signals.call_arguments(user, args, view.flags)
+        signals.call_arguments(user, args, "\n".join(view.context), view.flags)
         if isinstance(title := args.get("title"), str) and title:
             view.titles.append(title)
         # Call IDs and surrounding tool schemas can change between exports.
-        view.keys.append(("tool_call", digest([name, args]), None))
+        key = ("tool_call", digest([name, args]), None)
+        if key in view.keys and re.search(
+            r"\b(?:other|different|more|else|alternatives?|already seen)\b", user, re.I
+        ):
+            view.flags.add("repeated_request_for_alternatives")
+        view.keys.append(key)
     schema = declarations.get(name)
     if not isinstance(schema, dict):
         return name
@@ -257,10 +262,10 @@ _DIVISION = re.compile(
 
 
 _TOTAL_WORDS = re.compile(
-    r"\b(?:response|answer|email|essay|letter|output|summary|last paragraph|final paragraph) "
+    r"\b(?:response|answer|email|essay|letter|speech|output|summary|(?:last |final |the )paragraph) "
     r"(?:(?:that |which )?(?:is |has |contains |(?:must|should) (?:be|have|contain) ))"
     r"(exactly|at most|no more than|at least|less than) (\d{1,5}) words?\b"
-    r"(?! (?:per|each|in|of)\b)",
+    r"(?! (?:per|each|in(?! length\b)|of)\b)",
     re.IGNORECASE,
 )
 _RAW_JSON = re.compile(
@@ -272,6 +277,7 @@ _NO_TOOL = re.compile(
     r"\bI(?: will|'ll|'ve| have| just) (?:also |now |already |successfully )?"
     r"(?:send|sent|set|schedule[ds]?|book(?:ed)?)\b[^.!?\n]{0,48}"
     r"\b(?:reminder|invitation|invite|meeting|appointment|email|reservation|flight)\b"
+    r"|\bi(?: will|'ll| can) (?:look up|check|retrieve) (?:your |the )?(?:latest )?(?:order|delivery|tracking|shipment) status\b"
     r"|(?:would you like me to|i can|i will) look up [^.!?\n]{0,40}\b(?:phone number|address|opening hours)\b",
     re.IGNORECASE,
 )
@@ -426,8 +432,28 @@ class View:
     tool_calls: int = 0
     calls_with_schema: int = 0
     titles: list[str] = field(default_factory=list)
+    context: list[str] = field(default_factory=list)
     supervised_turns: int = 0
     final: str | None = None
+
+
+TEST_FIELDS = {"tests", "test", "test_cases", "unit_tests", "test_code"}
+
+
+def test_suite(value):
+    if isinstance(value, str) and value.lstrip().startswith(("[", "{")):
+        try:
+            return parse(value)
+        except InvalidRow:
+            pass  # A test may itself begin with a bracket.
+    return value
+
+
+def inspect_suite(value, flags, limit=signals.DEFAULT_EXPANSION_LIMIT):
+    signals.execution_risk(value, flags)
+    signals.test_work(value, flags, limit)
+    if signals.null_only_tests(value):
+        flags.add("python_null_only_tests")
 
 
 def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
@@ -462,23 +488,10 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
     directives = []
     user_turns = 0
     supervised_call = False
-    for field_name in row.keys() & {
-        "tests",
-        "test",
-        "test_cases",
-        "unit_tests",
-        "test_code",
-        "code",
-    }:
-        value = row[field_name]
-        if isinstance(value, str) and value.lstrip().startswith("["):
-            try:
-                value = parse(value)
-            except InvalidRow:
-                pass
-        signals.execution_risk(value, view.flags)
-        if field_name != "code" and signals.null_only_tests(value):
-            view.flags.add("python_null_only_tests")
+    for field_name in row.keys() & TEST_FIELDS:
+        inspect_suite(test_suite(row[field_name]), view.flags)
+    if "code" in row:
+        signals.execution_risk(row["code"], view.flags)
     if row.get("tools") is not None:
         _declare(row["tools"], declarations, view.flags)
     for i, message in enumerate(messages):
@@ -509,6 +522,8 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
             view.flags.add("replacement_character")
         if supervised_result and _failed_result(text):
             view.flags.add("supervised_tool_failure")
+        if role in ("system", "developer", "user", "tool"):
+            view.context.append(text)
         signals.execution_risk(text, view.flags)
         if role in ("system", "developer") and text:
             directives.append(text)
@@ -532,8 +547,16 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
                 for instruction in (*directives, last_user):
                     _inspect_requirements(instruction, text.strip(), view.flags)
                 signals.dialogue(last_user, text, view.flags)
+                if directives:
+                    signals.context_requirements(directives, last_user, text, view.flags)
                 if i and messages[i - 1]["role"] == "tool":
                     signals.tool_answer(view.titles, text, view.flags)
+                    if i == len(messages) - 1 and re.search(
+                        r"\b(?:now,? )?i (?:will|shall) (?:now )?proceed with (?:the )?(?:submission|execution|creation|booking)\b",
+                        text,
+                        re.I,
+                    ):
+                        view.flags.add("unfinished_tool_sequence")
                 if not seen:
                     signals.unverified_claims(last_user, text, view.flags)
                 if (
@@ -574,6 +597,10 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
                 if "\ufffd" in rationale:
                     view.flags.add("replacement_character")
                 _inspect_text(rationale, view.flags)
+                if re.search(
+                    r"\b(?:avoid (?:any )?|do not use |no )markdown\b", rationale, re.I
+                ) and re.search(r"\*\*[^*]+\*\*|(?m:^#{1,6} )", text):
+                    view.flags.add("reasoning_format_conflict")
                 if user_turns == 1 and re.search(
                     r"\b(?:the )?user (?:previously|earlier) (?:asked|requested|said)\b",
                     rationale,
