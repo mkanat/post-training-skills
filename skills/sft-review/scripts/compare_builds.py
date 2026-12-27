@@ -10,24 +10,29 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
-    from . import audit_corpus, audit_project, sft_checks
-    from .aro_v5 import bundle
+    from . import audit_corpus, audit_project, project_inputs, sft_checks
 else:
     import audit_corpus
     import audit_project
+    import project_inputs
     import sft_checks
-    from aro_v5 import bundle
 
 
 def snapshot(root):
     if (root / "project.json").is_file():
-        _, report = audit_project.verify(root, bundle.load(root / "project.json"))
+        project = sft_checks.parse((root / "project.json").read_bytes())
+        _, report = audit_project.verify(root, project)
         return {
             f"{item['role']}/{item['shard']}": (item["lines"], item["sha256"])
             for item in report["inputs"]
         }
     if not (root / "manifest.json").is_file():
         raise ValueError(f"Expected a project audit directory or a packed release at {root}")
+    if TYPE_CHECKING or __package__:
+        from .aro_v5 import bundle
+    else:
+        from aro_v5 import bundle
+
     manifest, receipt = bundle.checked_release(root)
     bucket = manifest["buckets"]["2048"]
     return {
@@ -47,14 +52,15 @@ def snapshot(root):
 def roster(root):
     return Counter(
         record_id
-        for window in bundle.rows(root / "sft_L2048/meta.jsonl")
-        for record_id in window["record_ids"]
+        for raw in audit_corpus.lines(root / "sft_L2048/meta.jsonl")
+        for record_id in json.loads(raw)["record_ids"]
     )
 
 
 def compare(first, second):
     before, after = snapshot(first), snapshot(second)
-    bundle.require(("metadata" in before) == ("metadata" in after), "use two scans or two releases")
+    if ("metadata" in before) != ("metadata" in after):
+        raise ValueError("use two scans or two releases")
     changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
     result: dict[str, Any] = {"changed": changed}
     if "metadata" in changed:
@@ -117,7 +123,7 @@ def compare_admissions(first, second):
         "unresolved": len(unresolved),
         "changed_examples": changed[:10],
         "unresolved_examples": unresolved[:10],
-        "inputs": [bundle.sha(first), bundle.sha(second)],
+        "inputs": [project_inputs.sha(first), project_inputs.sha(second)],
     }
 
 

@@ -538,7 +538,7 @@ def finish(out, rubric):
             lines.extend(
                 [
                     "",
-                    "This pilot cannot establish the quality or reproducibility of the final packed corpus.",
+                    "This pilot cannot establish the quality or reproducibility of the final training corpus.",
                 ]
             )
     if previous := report.get("prior_reviews"):

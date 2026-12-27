@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,14 +38,22 @@ class ProjectAuditTest(unittest.TestCase):
         self.data = self.project / "data"  # pyright: ignore[reportUninitializedInstanceVariable]
         self.data.mkdir(parents=True)
 
-    def invoke(self, *args, status=1, site=False):
+    def standalone_scripts(self):
+        """Exercise the portable command line with no optional reader package."""
+        path = self.tmp / "standalone"
+        path.mkdir()
+        for script in SCRIPT.parent.glob("*.py"):
+            shutil.copyfile(script, path / script.name)
+        return path
+
+    def invoke(self, *args, status=1, site=False, script=SCRIPT):
         cmd = [sys.executable, "-B"]
         if not site:
             cmd.append("-S")
         env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONHOME"}}
         env["TMPDIR"] = str(self.tmp)
         run = subprocess.run(
-            [*cmd, str(SCRIPT), *map(str, args)],
+            [*cmd, str(script), *map(str, args)],
             cwd=self.project,
             capture_output=True,
             text=True,
@@ -286,6 +295,7 @@ class ProjectAuditTest(unittest.TestCase):
 
     def test_uncached_pilot_receipts_distinguish_drift_from_resource_failures(self):
         first, second = self.tmp / "a", self.tmp / "b"
+        compare_runs = self.standalone_scripts() / "compare_builds.py"
 
         def receipt(name, reason):
             return {
@@ -306,7 +316,8 @@ class ProjectAuditTest(unittest.TestCase):
                     sys.executable,
                     "-B",
                     "-S",
-                    SCRIPT.with_name("compare_builds.py"),
+                    "-E",
+                    compare_runs,
                     "--admissions",
                     first,
                     second,
@@ -331,6 +342,63 @@ class ProjectAuditTest(unittest.TestCase):
         run([a], [dict(a, seed_reasons={"6": "pass"})], 2)
         run([], [], 2)
         run([a, a], [a], 2)
+
+    def test_portable_review_and_build_comparison_without_optional_readers(self):
+        scripts = self.standalone_scripts()
+        pilot, final = self.tmp / "pilot", self.tmp / "final"
+        source = self.data / "training.ndjson.gz"
+        examples = [
+            {
+                "source": "support",
+                "conversations": [
+                    {"from": "human", "value": "Which color?"},
+                    {"from": "gpt", "value": "Blue"},
+                ],
+            },
+            {
+                "source": "catalog",
+                "instruction": "Give the product code from the input.",
+                "input": "SKU 84",
+                "output": "84",
+            },
+        ]
+        source.write_bytes(gzip.compress(b"".join(map(line, examples))))
+        (self.data / "validation.csv").write_text("question,answer\nWhich shape?,Round\n")
+        plan = self.tmp / "limits.json"
+        plan.write_bytes(line({"source_limits": {"catalog": {"max_sample_rate": 0.05}}}))
+        audit = scripts / "audit_project.py"
+        self.invoke("--prebuild", "--review-plan", plan, "--out", pilot, script=audit)
+        report = load(pilot / "scan/report.json")
+        self.assertEqual((report["train"]["rows"], report["heldout"]["rows"]), (2, 1))
+        reviews = pilot / "reviews/sample.jsonl"
+        entries = list(map(json.loads, reviews.read_bytes().splitlines()))
+        for entry in entries:
+            if entry["row"]["source"] == "support":
+                entry.update(
+                    verdict="fail", category="missing_input", evidence="No object or options given."
+                )
+            else:
+                entry.update(verdict="pass", evidence="The code matches the supplied SKU.")
+        reviews.write_bytes(b"".join(map(line, entries)))
+        self.invoke("--finish", pilot, script=audit)
+        self.assertEqual(
+            load(pilot / "summary.json")["limits"]["catalog/sample"]["status"], "within"
+        )
+        source.write_bytes(gzip.compress(line(examples[1])))
+        self.invoke(
+            "--prior-review",
+            pilot,
+            "--review-plan",
+            plan,
+            "--out",
+            final,
+            "--seed",
+            "77",
+            script=audit,
+        )
+        changes = self.invoke(pilot, final, script=scripts / "compare_builds.py")
+        self.assertEqual(json.loads(changes)["changed"], ["train/1"])
+        self.assertEqual(load(final / "summary.json")["sample"]["pending"], 1)
 
     def test_discovery_from_checkout_without_any_training_framework(self):
         records = [

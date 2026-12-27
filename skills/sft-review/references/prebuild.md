@@ -6,6 +6,12 @@ project's terms with the user. Resolve `SKILL` to this skill, use trusted tools
 and create private scratch space outside the data. Keep examples, receipts and
 candidate identifiers private.
 
+For ordinary projects use the portable reader and compare the two **project
+audit directories**. The portable review, raw suite scan and admission
+comparison work without the optional packed reader or the project's training
+framework. For custom binary data, export the reader's actual ordered examples
+and check its token and mask artifacts separately.
+
 ## Reconstruct what would be trained
 
 1. Trace the active recipe, builder and loader. Record input revisions,
