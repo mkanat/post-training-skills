@@ -468,6 +468,11 @@ class AuditTest(unittest.TestCase):
                 },
                 {"messages": [user, earlier]},
                 {"messages": [dict(user, content="Soup?"), dict(earlier, weight=0), user, earlier]},
+                {
+                    "prompt": "Use [keyword] twice.\n[keyword]: blue",
+                    "answer": "Blue sky, blue sea.",
+                },
+                {"prompt": "Visit [city_name].\n[city_name]=Bath", "answer": "Welcome to Bath."},
             ],
         )
         self.scan()

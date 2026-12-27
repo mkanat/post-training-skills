@@ -20,7 +20,8 @@ _TRANSFORM = re.compile(
 )
 _SLOT = re.compile(r"(?<!such as )\[(?:keyword|ender|destination|[a-z]+_[a-z_]+)\](?![\[(])", re.I)
 _BOUND = re.compile(
-    r"(\[\w+\])\s+(?:(?:which|that) )?(?:(?:is|are|can be|should be|means|equals)\b|=)", re.I
+    r"(\[\w+\])(?:\s+(?:(?:which|that) )?(?:is|are|can be|should be|means|equals)\b|[ \t]*[:=][ \t]*(?=[^\s\[]))",
+    re.I,
 )
 _TEMPLATE = re.compile(
     r"\b(?:template|literal(?:ly)?|verbatim|use (?:the )?placeholders|fill.in.the.blank)\b", re.I
