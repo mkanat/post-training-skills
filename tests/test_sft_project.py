@@ -53,6 +53,28 @@ class ProjectAuditTest(unittest.TestCase):
         self.assertEqual(run.returncode, status, run.stderr + run.stdout)
         return run.stdout + run.stderr
 
+    def test_raw_programs_and_serialized_tests_are_screened_before_execution(self):
+        no_result = ["assert lookup(8) is None", "assert lookup(9) is None"]
+        value = "assert lookup(1) == 'ok'"
+        row = {"input": "Look up a record.", "output": "def lookup(n): return {1: 'ok'}.get(n)"}
+        records = [
+            dict(row, unit_tests=json.dumps(no_result)),
+            dict(row, tests=[no_result[0], value]),
+            dict(row, tests="assert lookup(8) is None\nassert lookup(1) == 'ok'"),
+            dict(row, tests=json.dumps(["os.remove('unused')\nassert lookup(8) is None"])),
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, records)))
+        self.invoke()
+        out = next(self.tmp.glob("sft-review-*"))
+        found = [json.loads(raw) for raw in (out / "scan/findings.jsonl").read_bytes().splitlines()]
+        self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 4)
+        self.assertEqual(
+            [r["ref"] for r in found if "python_null_only_tests" in r["issues"]], ["1:1"]
+        )
+        self.assertEqual(
+            [r["ref"] for r in found if "filesystem_deletion_code" in r["issues"]], ["1:4"]
+        )
+
     def test_discovery_from_checkout_without_any_training_framework(self):
         records = [
             {
@@ -196,6 +218,81 @@ class ProjectAuditTest(unittest.TestCase):
         ledger.write_bytes(b"".join(map(line, decisions)))
         self.assertIn("differs", self.invoke("--prior-review", past, status=2))
 
+    def test_only_fresh_failures_on_identical_conversations_expose_prior_passes(self):
+        old = self.tmp / "previous"
+        train = self.data / "train.jsonl"
+        turns = [
+            {"role": "user", "content": "PRIVATE divisor?"},
+            {"role": "assistant", "content": "Three."},
+            {"role": "user", "content": "Divide ten by it."},
+            {"role": "assistant", "content": "10 / 3 = 3.33"},
+        ]
+        clean = {"prompt": "Double two.", "answer": "Four."}
+        train.write_bytes(line({"id": "old", "window": 8, "messages": turns}) + line(clean))
+        self.invoke("--out", old, "--keep-views")
+        ledger = old / "reviews/sample.jsonl"
+        earlier = list(map(json.loads, ledger.read_bytes().splitlines()))
+        for item in earlier:
+            item.update(verdict="pass", evidence="Accepted the approximation.")
+        ledger.write_bytes(b"".join(map(line, earlier)))
+        previous = next(item for item in earlier if "messages" in item["row"])
+        witness = f"{previous['audit_id']}/{previous['ref']}"
+        self.packed_fixture(old)
+        redacted = self.tmp / "redacted"
+        self.invoke("--out", redacted, "--redact")
+        path = redacted / "reviews/sample.jsonl"
+        path.write_bytes(
+            b"".join(
+                line(dict(json.loads(raw), verdict="pass", evidence="Previously accepted."))
+                for raw in path.read_bytes().splitlines()
+            )
+        )
+        rows = [
+            clean,
+            {"id": "new", "window": 45, "messages": turns},
+            {"messages": [dict(turns[0], content="Another divisor?"), *turns[1:]]},
+            {"messages": [turns[0], dict(turns[1], weight=0), *turns[2:]]},
+        ]
+        train.write_bytes(b"".join(map(line, rows)))
+        for queue, draw, option in (("sample", 5, "--keep-views"), ("targeted", 0, "--redact")):
+            out = self.tmp / queue
+            self.invoke(
+                "--out",
+                out,
+                "--prior-review",
+                old,
+                "--prior-review",
+                redacted,
+                "--per-stratum",
+                draw,
+                "--examples",
+                5,
+                option,
+            )
+            key = "sample" if draw else "targeted_only"
+            self.assertEqual(load(out / "comparison.json")[key]["prior_pass_conflicts"], {})
+            self.assertNotIn(witness, (out / "REPORT.md").read_text())
+            self.assertNotIn("prior_", (out / "scan/findings.jsonl").read_text())
+            form = out / f"reviews/{queue}.jsonl"
+            self.assertNotIn(witness, form.read_text())
+            decisions = list(map(json.loads, form.read_bytes().splitlines()))
+            self.assertEqual(len(decisions), 4 if draw else 3)
+            for item in decisions:
+                self.assertIsNone(item["verdict"])
+                if item["ref"] == "1:1":
+                    item.update(verdict="pass", evidence="Correct.")
+                else:
+                    item.update(verdict="fail", category="math", evidence="False exact equality.")
+            form.write_bytes(b"".join(map(line, decisions)))
+            if draw:
+                self.packed_fixture(out)
+            self.invoke("--finish", out)
+            result = load(out / "comparison.json")[key]
+            self.assertEqual(result["prior_pass_conflicts"], {"1:2": [witness]})
+            self.assertEqual(result["by_verdict"]["fail"]["rows"], 3)
+            self.assertIn(witness, (out / "REPORT.md").read_text())
+            self.assertNotIn("PRIVATE", str(result) + (out / "REPORT.md").read_text())
+
     def test_prior_failure_matches_only_the_last_supervised_target_as_a_final_target(self):
         old, new = self.tmp / "before", self.tmp / "after"
         thread = [
@@ -289,6 +386,48 @@ class ProjectAuditTest(unittest.TestCase):
         for ref in ("1:3", "1:4"):
             self.assertIn("fail.python_ast", issues[ref])
             self.assertNotIn("heldout_python_body", issues[ref])
+
+    def test_failed_reviews_distinguish_syntax_from_behavior(self):
+        code = "```python\ndef clear(path): path.unlink()\n```"
+        rows = [
+            {"source": "code", "prompt": "Read file A.", "completion": code},
+            {"source": "code", "prompt": "Read file B.", "completion": code},
+            {"source": "chat", "prompt": "Greet me.", "completion": "PRIVATE"},
+            {"source": "math", "prompt": "Add two and three.", "completion": "7"},
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, rows)))
+        side = self.tmp / "checks.jsonl"
+        rules = [{}, {}, {}, {"sum": {"number": "5"}, "trace": {"status": "unknown"}}]
+        side.write_bytes(
+            b"".join(
+                line({"sha256": hashlib.sha256(line(row)).hexdigest(), "checks": checks})
+                for row, checks in zip(rows, rules, strict=True)
+            )
+        )
+        out = self.tmp / "audit"
+        self.invoke("--out", out, "--checks", side, "--per-stratum", "1", "--redact")
+        report = (out / "REPORT.md").read_text()
+        self.assertIn("deletion code", report)
+        self.assertIn("isolated runner", report)
+        for path in (out / "reviews").glob("*.jsonl"):
+            forms = list(map(json.loads, path.read_bytes().splitlines()))
+            for item in forms:
+                item.update(verdict="fail", category="wrong_answer", evidence="PRIVATE review")
+            path.write_bytes(b"".join(map(line, forms)))
+        self.invoke("--finish", out)
+        comparison = load(out / "comparison.json")
+        sample = comparison["sample"]
+        self.assertEqual(sample["by_verdict"]["fail"]["no_checks"], 1)
+        self.assertEqual(sample["by_verdict"]["fail"]["all_applied_checks_pass"], 1)
+        self.assertEqual(sample["checks_on_failures"]["python_ast"]["pass"], 1)
+        self.assertEqual(sample["checks_on_failures"]["sum"]["fail"], 1)
+        self.assertEqual(sample["checks_on_failures"]["trace"]["unknown"], 1)
+        targeted = comparison["targeted_only"]
+        self.assertEqual(targeted["by_verdict"]["fail"]["no_checks"], 0)
+        self.assertEqual(set(targeted["checks_on_failures"]), {"python_ast"})
+        report = (out / "REPORT.md").read_text()
+        self.assertIn("python_ast", report)
+        self.assertNotIn("PRIVATE", report + str(comparison))
 
     def test_redacted_evidence_and_exit_status(self):
         out = self.tmp / "audit"
@@ -408,36 +547,139 @@ class ProjectAuditTest(unittest.TestCase):
         self.invoke("--out", out, site=True)
         self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 1)
 
-    def test_packed_exclusions_reach_the_final_report(self):
-        (self.data / "train.jsonl").write_bytes(line({"prompt": "Test", "completion": "It works."}))
-        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Other"}))
+    @unittest.skipUnless(os.getenv("SFT_V5_BUNDLE"), "requires a trusted ARO environment")
+    def test_replay_binds_working_ledgers_and_reports_missing_decisions(self):
+        from check_aro_repairs import replay
+
         out = self.tmp / "audit"
-        self.invoke("--out", out)
+        rows = [
+            {
+                "source": "arithmetic",
+                "messages": [
+                    {"role": "user", "content": f"Add {n} and 1."},
+                    {"role": "assistant", "content": f"{n} + 1 = 8"},
+                ],
+                "scored_tokens": 5,
+            }
+            for n in (2, 3)
+        ]
+        (self.data / "train.jsonl").write_bytes(b"".join(map(line, rows)))
+        self.invoke("--out", out, "--per-stratum", "1", "--keep-views")
+        base = self.packed_fixture(out)
+        initial = replay(base, [], "full")
+        self.assertEqual(initial["review_coverage"]["pending"], 2)
+        self.assertEqual(initial["review_coverage"]["replayed"], 0)
         sample = out / "reviews/sample.jsonl"
-        sample.write_bytes(line(dict(load(sample), verdict="pass", evidence="Valid test answer.")))
-        self.invoke("--finish", out, status=0)
+        failed = dict(load(sample), verdict="fail", category="arithmetic", evidence="Wrong sum.")
+        sample.write_bytes(line(failed))
+        partial = replay(base, [], "full")
+        self.assertEqual(partial["review_coverage"]["pending"], 1)
+        self.assertEqual(partial["unresolved_failures"], [failed["ref"]])
+        targeted = out / "reviews/targeted.jsonl"
+        other = dict(load(targeted), verdict="fail", category="arithmetic", evidence="Wrong sum.")
+        targeted.write_bytes(line(other))
+        complete = replay(base, [], "full")
+        self.assertEqual(complete["review_coverage"]["pending"], 0)
+        self.assertCountEqual(complete["unresolved_failures"], [failed["ref"], other["ref"]])
+        targeted.write_bytes(line(dict(other, audit_id="unrelated")))
+        with self.assertRaisesRegex(ValueError, "foreign audit"):
+            replay(base, [], "full")
+        self.assertEqual(replay(base, [sample], "full")["unresolved_failures"], [failed["ref"]])
+
+    @unittest.skipUnless(os.getenv("SFT_V5_BUNDLE"), "requires a trusted ARO environment")
+    def test_clean_replay_requires_a_completed_random_review(self):
+        from aro.train import posttrain_config
+
+        config = (
+            Path(posttrain_config.__file__).resolve().parents[3] / "configs/posttrain/data.json"
+        )
+        cfg = posttrain_config.load_data_config(config)
+        record = {
+            "source": "smoltalk2_everyday",
+            "messages": [
+                {"role": "user", "content": "How do I mark a page in a book?"},
+                {"role": "assistant", "content": "Place a paper bookmark between the pages."},
+            ],
+            "scored_tokens": 8,
+        }
+        (self.data / "train.jsonl").write_bytes(line(record))
+
+        def check(n, verdict, status):
+            out = self.tmp / f"review-{n}-{verdict}"
+            self.invoke("--out", out, "--per-stratum", str(n), "--keep-views")
+            base = self.packed_fixture(out, data_sha=cfg.canonical_sha256())
+            if verdict:
+                path = out / "reviews/sample.jsonl"
+                decision = dict(load(path), verdict=verdict, evidence="Checked the whole reply.")
+                if verdict == "uncertain":
+                    decision.update(category="ambiguous", evidence="Unclear which type of book.")
+                path.write_bytes(line(decision))
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    SCRIPT.with_name("check_aro_repairs.py"),
+                    base,
+                    "--require-clean",
+                    "--data-config",
+                    config,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, status, result.stderr + result.stdout)
+            self.assertEqual(
+                json.loads(result.stdout)["review_coverage"]["replayed"], int(bool(verdict))
+            )
+
+        check(0, None, 1)
+        check(1, None, 1)
+        check(1, "uncertain", 1)
+        check(1, "pass", 0)
+
+    def packed_fixture(self, out, *, data_sha=None):
+        """Wrap a trusted single-shard scan in the packed reader's report layout."""
         base = out / "packed"
         base.mkdir()
-        for name in ("scan", "checks.jsonl"):
+        for name in ("scan", "checks.jsonl", "views"):
             (out / name).rename(base / name)
-        artifacts = {}
+        train = base / "views/train.jsonl"
+        (base / "views/1.jsonl").rename(train)
+        artifacts = {
+            "views/train.jsonl": {"sha256": hashlib.sha256(train.read_bytes()).hexdigest()}
+        }
         for name, value in (
             (
                 "verified.json",
-                {"absent_optional_splits": [], "capability_panel_sha256": {"a": "1"}},
+                {
+                    "absent_optional_splits": [],
+                    "capability_panel_sha256": {} if data_sha else {"a": "1"},
+                    "data_config_sha256": data_sha,
+                },
             ),
             ("evidence.json", {"probes": {"capability_overlap": {"rows": 1}}}),
         ):
             data = line(value)
             (base / name).write_bytes(data)
             artifacts[name] = {"sha256": hashlib.sha256(data).hexdigest()}
-        result = line({"artifacts": artifacts})
-        (base / "result.json").write_bytes(result)
         project = load(out / "project.json")
+        result = line({"audit_id": project["audit_id"], "artifacts": artifacts})
+        (base / "result.json").write_bytes(result)
         del project["run_id"]
         project.update(adapter="packed", result_sha256=hashlib.sha256(result).hexdigest())
         project["run_id"] = digest(project).hex()
         (out / "project.json").write_bytes(line(project))
+        return base
+
+    def test_packed_exclusions_reach_the_final_report(self):
+        (self.data / "train.jsonl").write_bytes(line({"prompt": "Test", "completion": "It works."}))
+        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Other"}))
+        out = self.tmp / "audit"
+        self.invoke("--out", out, "--keep-views")
+        sample = out / "reviews/sample.jsonl"
+        sample.write_bytes(line(dict(load(sample), verdict="pass", evidence="Valid test answer.")))
+        self.invoke("--finish", out, status=0)
+        base = self.packed_fixture(out)
         self.invoke("--finish", out, status=1)
         self.assertRegex((out / "REPORT.md").read_text(), r"(?im)capability.*\b1\b")
         (base / "evidence.json").write_bytes(b"{}")

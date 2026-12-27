@@ -301,7 +301,8 @@ def packed_findings(base):
     return verified["absent_optional_splits"], counts
 
 
-def finish(out, rubric):
+def review_inputs(out):
+    """Bind working decisions to this project's scan and immutable evidence."""
     project = checks.parse((out / "project.json").read_bytes())
     if (
         project.get("run_id")
@@ -312,6 +313,11 @@ def finish(out, rubric):
     forms = sorted((out / "reviews").glob("*.jsonl"))
     if not forms or any(p.is_symlink() or not p.is_file() for p in forms):
         raise ValueError("expected review forms in the private reviews directory")
+    return project, base, report, forms
+
+
+def finish(out, rubric):
+    project, base, report, forms = review_inputs(out)
     args = argparse.Namespace(
         report=base / "scan" / "report.json",
         reviews=forms,
@@ -358,10 +364,24 @@ def finish(out, rubric):
             gaps.append(f"{len(absent)} optional splits missing.")
     findings = bool(flags or failures or any(packed_counts.values()))
     state = "incomplete" if gaps else ("findings" if findings else "reviewed sample")
+    deletion = train["issues"].get("filesystem_deletion_code", 0)
+    deletion += (held or {}).get("issues", {}).get("filesystem_deletion_code", 0)
+    safety = (
+        "Treat corpus code and tests as untrusted. Before any build, test or replay, "
+        "verify that untrusted execution is confined to a disposable, isolated runner. "
+        "Static checks cannot establish safe execution."
+    )
+    if deletion:
+        safety = (
+            f"Possible file deletion code appeared in {deletion:,} record{'s' if deletion != 1 else ''}. "
+            + safety
+        )
     lines = [
         "# SFT corpus audit",
         "",
         f"**{state.capitalize()}**",
+        "",
+        safety,
         "",
         f"Readable records include {train['rows']:,} for training and {(held or {}).get('rows', 0):,} held out.",
         "",
@@ -385,14 +405,34 @@ def finish(out, rubric):
         "",
         "## Review decisions",
         "",
-        "| Queue | Pass | Fail | Uncertain | Pending |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Queue | Pass | Fail | Uncertain | Pending | Failures without checks | Failures passing all applied checks |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for name, counts_row in zip(("Random", "Targeted"), counts, strict=True):
+    details = []
+    for name, key in (("Random", "sample"), ("Targeted", "targeted_only")):
+        counts_row = summary[key]
+        failed = comparison[key]["by_verdict"].get("fail", {})
         lines.append(
             f"| {name} | "
             + " | ".join(str(counts_row[k]) for k in ("pass", "fail", "uncertain", "pending"))
-            + " |"
+            + f" | {failed.get('no_checks', 0)} | {failed.get('all_applied_checks_pass', 0)} |"
+        )
+        for check, outcomes in sorted(comparison[key]["checks_on_failures"].items()):
+            details.append(
+                f"| {name} | `{check}` | {outcomes['pass']} | {outcomes['fail']} | {outcomes['unknown']} |"
+            )
+    if details:
+        lines.extend(
+            [
+                "",
+                "### Checks on failed demonstrations",
+                "",
+                "Multiple checks can cover one row. A syntax pass only establishes that code parses.",
+                "",
+                "| Queue | Check | Pass | Fail | Unknown |",
+                "| --- | --- | ---: | ---: | ---: |",
+                *details,
+            ]
         )
     missed = len(comparison["sample"]["unflagged_failures"])
     lines.extend(
@@ -439,13 +479,30 @@ def finish(out, rubric):
         lines.extend(
             [
                 "",
-                "## Previously failed demonstrations",
+                "## Previous reviews",
                 "",
                 f"Compared {n:,} failures across {len(previous)} prior audits. "
                 + f"{remaining:,} previous decisions were pending.",
                 "Inspect `prior_` matches in context. Each new example needs its own verdict.",
             ]
         )
+        for name, key in (("Random", "sample"), ("Targeted", "targeted_only")):
+            conflicts = comparison[key]["prior_pass_conflicts"]
+            if conflicts:
+                lines.extend(
+                    [
+                        "",
+                        f"**{name} review conflicts**",
+                        "",
+                        "These failed demonstrations previously passed with identical context and masks. "
+                        "Adjudicate both decisions before relying on either verdict.",
+                        "",
+                    ]
+                )
+                for ref, peers in conflicts.items():
+                    lines.append(
+                        f"- `{ref}` previously passed in " + ", ".join(f"`{p}`" for p in peers)
+                    )
     if train["issues"]:
         lines.extend(
             [

@@ -357,6 +357,262 @@ class AuditTest(unittest.TestCase):
         ):
             self.assertEqual({k for k, v in issues.items() if flag in v}, {f"1:{n}" for n in lines})
 
+    def test_visible_constraints_survive_history_and_tool_results(self):
+        system = {"role": "system", "content": "Use friendly language and emojis."}
+        user = {"role": "user", "content": "Send a greeting."}
+        answer = {"role": "assistant", "content": "Good morning!", "reasoning": "Use a ☀️"}
+        call = {
+            "role": "assistant",
+            "tool_calls": [{"id": "q", "name": "get", "arguments": {}}],
+        }
+        result = {"role": "tool", "tool_call_id": "q", "content": '{"result":"🌞"}'}
+        request = {"role": "user", "content": "Return the selected entries as JSON objects."}
+        self.write(
+            "train",
+            [
+                {"messages": [system, user, answer]},
+                {
+                    "messages": [
+                        system,
+                        user,
+                        dict(answer, weight=0),
+                        user,
+                        dict(answer, content="Hi! 🌞"),
+                    ]
+                },
+                {"messages": [dict(system, content="Use emojis where appropriate."), user, answer]},
+                {"messages": [dict(system, content="Do not use emojis."), user, answer]},
+                {"messages": [request, call, result, answer]},
+                {
+                    "messages": [
+                        request,
+                        call,
+                        result,
+                        dict(answer, content='```json\n{"id":2}\n```'),
+                    ]
+                },
+                {"messages": [dict(system, role="developer"), user, call, result, answer]},
+                {"prompt": "The summary should be exactly 3 words.", "answer": "Sales fell."},
+                {
+                    "prompt": 'The first word of the second paragraph must be "Next".',
+                    "answer": "Next.",
+                },
+                {
+                    "prompt": 'The first word of the second paragraph must be "Next".',
+                    "answer": "First.\n\nNext, go.",
+                },
+                {"prompt": "Describe my JSON file.", "answer": "It stores a list of records."},
+                {
+                    "messages": [
+                        dict(system, content="Return only JSON."),
+                        user,
+                        call,
+                        result,
+                        dict(answer, content="{}"),
+                    ]
+                },
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for flag, expected in (
+            ("apparent_missing_emoji", [1, 7]),
+            ("apparent_missing_json_container", [5]),
+            ("apparent_word_count", [8]),
+            ("apparent_paragraph_opener", [9]),
+            ("apparent_invalid_raw_json", []),
+        ):
+            self.assertEqual(
+                {ref for ref, issues in findings.items() if flag in issues},
+                {f"1:{i}" for i in expected},
+            )
+
+    def test_dialogue_and_math_leads_preserve_supplied_material(self):
+        advice = "To start, decide which plans are realistic. " * 4
+        request = "How do I plan a week?\n\n"
+        earlier = {
+            "role": "assistant",
+            "content": "Bread pairs well.",
+            "reasoning": "The user previously asked about soup.",
+        }
+        user = {"role": "user", "content": "What goes with it?"}
+        self.write(
+            "train",
+            [
+                {"prompt": request + advice, "answer": "Keep an agenda."},
+                {
+                    "prompt": "Can you rewrite this passage?\n\n" + advice,
+                    "answer": "Choose achievable goals.",
+                },
+                {"prompt": request + "> " + advice, "answer": "Choose achievable goals."},
+                {"prompt": "Finish with this exact phrase [ender].", "answer": "Bye [ender]."},
+                {"prompt": 'Finish with [ender]. [ender] can be "Thanks!"', "answer": "Thanks!"},
+                {"prompt": "Draft a template for [city_name].", "answer": "I live in [city_name]."},
+                {"prompt": "Write a sentence about rain.", "answer": "A [rain]y day."},
+                {"prompt": "Explain scheduling.", "answer": "Agree on time and地点 first."},
+                {"prompt": "Translate to Japanese.", "answer": "東京駅はJR東日本の駅。"},
+                {"prompt": "Find a side.\n\nNew Problem: Find the area.", "answer": "4"},
+                {"prompt": "Find a side.\n\n(Note: use metres.)", "answer": "4 m"},
+                {"prompt": "How many per term?", "answer": r"A term is about 8 weeks. \boxed{16}"},
+                {
+                    "prompt": "How many per term of 8 weeks?",
+                    "answer": r"A term is about 8 weeks. \boxed{16}",
+                },
+                {
+                    "prompt": "How many pieces?",
+                    "answer": r"Round down, then round down again. \boxed{2}",
+                },
+                {
+                    "prompt": "Round down each time.",
+                    "answer": r"Round down, then round down again. \boxed{2}",
+                },
+                {"messages": [user, earlier]},
+                {"messages": [dict(user, content="Soup?"), dict(earlier, weight=0), user, earlier]},
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for flag, n in (
+            ("possible_merged_turn", 1),
+            ("possible_unfilled_slot", 4),
+            ("bracket_inside_word", 7),
+            ("possible_script_splice", 8),
+            ("appended_problem", 10),
+            ("assumed_duration", 12),
+            ("repeated_rounding", 14),
+            ("possible_invented_history", 16),
+        ):
+            self.assertEqual(
+                [ref for ref, issues in findings.items() if flag in issues], [f"1:{n}"]
+            )
+
+    def test_code_contracts_and_execution_risks_are_static(self):
+        def code(prompt, body):
+            return {"prompt": prompt, "answer": f"```python\n{body}\n```"}
+
+        words = "Words are sequences of alphanumeric characters."
+        expression = r"def split(s): return re.findall(r'\w+', s)"
+        same = "Decide whether two JSON objects are equivalent."
+        stdio = "The first line contains n. Output a single line containing n."
+        marker = self.root / "probe"
+        self.write(
+            "train",
+            [
+                code(words, expression),
+                code(words + " Also count underscores.", expression),
+                code(words, r"def split(s): return re.findall(r'[^\W_]+', s)"),
+                code(same, "def same(x, y): return x == y"),
+                code(same, "def same(x, y): return type(x) == type(y) and x == y"),
+                code(stdio, "def solve(n): return n"),
+                code(stdio, "print(input())"),
+                code("Clean a temporary directory.", "def clean(path): shutil.rmtree(path)"),
+                dict(
+                    code("Return n.", "def solve(n): return n"),
+                    tests=[f"open({str(marker)!r}, 'w').close()\nos.remove('unused')"],
+                ),
+                code("Test a set.", "def discard(xs, x): xs.remove(x)"),
+            ],
+        )
+        self.scan()
+        self.assertFalse(marker.exists())
+        findings = self.findings()
+        for flag, expected in (
+            ("python_word_character_scope", [1]),
+            ("python_json_equality", [4]),
+            ("python_missing_print", [6]),
+            ("filesystem_deletion_code", [8, 9]),
+        ):
+            self.assertEqual(
+                {ref for ref, issues in findings.items() if flag in issues},
+                {f"1:{i}" for i in expected},
+            )
+
+    def test_semantic_tool_leads_distinguish_dependent_and_sequential_calls(self):
+        def call(identifier, name, args):
+            return {"id": identifier, "function": {"name": name, "arguments": json.dumps(args)}}
+
+        def example(prompt, groups, final="Done"):
+            messages = [{"role": "user", "content": prompt}]
+            for group in groups:
+                messages.append({"role": "assistant", "tool_calls": group})
+                messages.extend(
+                    {"role": "tool", "content": "{}", "tool_call_id": c["id"]} for c in group
+                )
+            messages.append({"role": "assistant", "content": final})
+            return {"messages": messages}
+
+        lookup = call("a", "get_users", {})
+        update = call("b", "update_list", {"users": ["K"]})
+        query = "Update the list with the retrieved users."
+        by_year = call("f", "search", {"year": 1990})
+        by_title = call("s", "search", {"title": "A. Smith"})
+        self.write(
+            "train",
+            [
+                example(query, [[lookup, update]]),
+                example(query, [[lookup], [update]]),
+                example("Show users and independently add K.", [[lookup, update]]),
+                example("Films from the 1990s.", [[by_year]]),
+                example("Films from 1990.", [[by_year]]),
+                example("Films with A. Smith.", [[by_title]], "Films starring A. Smith."),
+                example("Find the film titled A. Smith.", [[by_title]], "Found A. Smith."),
+                example(
+                    "Create it.",
+                    [[update]],
+                    "Created successfully. In an actual implementation you would receive it.",
+                ),
+                example("Create it.", [[update]], "Created successfully."),
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for flag, n in (
+            ("possible_parallel_dependency", 1),
+            ("decade_as_single_year", 4),
+            ("possible_title_argument_mismatch", 6),
+            ("possible_simulated_success", 8),
+        ):
+            self.assertEqual(
+                [ref for ref, issues in findings.items() if flag in issues], [f"1:{n}"]
+            )
+
+    def test_search_is_not_playback_and_time_sensitive_claims_need_context(self):
+        request = {"role": "user", "content": "Find a recording."}
+        offer = {"role": "assistant", "content": "Would you like to listen to the preview?"}
+        yes = {"role": "user", "content": "I'd love to listen to it."}
+        reply = {"role": "assistant", "content": "Enjoy listening to your selection!"}
+        search = {"name": "search_audio"}
+        history = [request, offer, yes]
+        where = "Try these stores at 17 North Street and 44 South Avenue."
+        model = "The latest model is the X3."
+        retrieved = [
+            dict(request, content="Find some stores."),
+            {"role": "assistant", "tool_calls": [{"name": "search", "id": "q", "arguments": {}}]},
+            {"role": "tool", "tool_call_id": "q", "content": where},
+            dict(reply, content=where),
+        ]
+        self.write(
+            "train",
+            [
+                {"tools": [search], "messages": [*history, reply]},
+                {"tools": [search, {"name": "play_audio"}], "messages": [*history, reply]},
+                {"messages": [*history, dict(reply, content="I can't play audio here.")]},
+                {"prompt": "What is the latest model?", "answer": model},
+                {"prompt": "What is the latest model as of 2021?", "answer": model},
+                {"prompt": "Find some stores.", "answer": where},
+                {"messages": retrieved},
+                {"prompt": "Rewrite this store list.", "answer": where},
+            ],
+        )
+        self.scan()
+        findings = self.findings()
+        for issue, ref in (
+            ("possible_unsupported_playback", "1:1"),
+            ("undated_current_claim", "1:4"),
+            ("unverified_business_addresses", "1:6"),
+        ):
+            self.assertEqual({k for k, values in findings.items() if issue in values}, {ref})
+
     def test_shared_program_inside_a_longer_explanation(self):
         code = "```python\ndef double(x): return x * 2\n```"
         other = "```py\ndef unrelated(x): return x - 1\n```"

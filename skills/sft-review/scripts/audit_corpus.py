@@ -168,9 +168,10 @@ def initialize(db):
     """)
 
 
-def prior_failures(roots):
-    """Index only supervised content from failed, verified review examples."""
+def prior_reviews(roots):
+    """Retrieve failure witnesses and keep whole-example passes separate for adjudication."""
     witnesses = {}
+    passes = defaultdict(set)
     history = {}
     for root in roots:
         scan = root / "scan" if (root / "scan").is_dir() else root / "packed/scan"
@@ -182,6 +183,11 @@ def prior_failures(roots):
         if not decisions:
             raise ValueError(f"no previous review decisions in {root}")
         failed = {ref for ref, item in decisions.items() if item["verdict"] == "fail"}
+        comparable_passes = {
+            ref
+            for ref, decision in decisions.items()
+            if decision["verdict"] == "pass" and "row_sha256" in selected[ref]
+        }
         history[identity] = {
             "review_sha256": revisions,
             "reviewed": len(decisions),
@@ -192,15 +198,20 @@ def prior_failures(roots):
             for raw in lines(scan / name):
                 item = checks.parse(raw)
                 ref = item["ref"]
-                if ref not in failed:
+                if ref not in failed and ref not in comparable_passes:
                     continue
                 row = item.get("row")
                 if row is None or checks.digest(row).hex() != selected[ref].get("row_sha256"):
                     raise ValueError(f"need the original verified text for {identity}/{ref}")
+                keys = checks.inspect_row(row).keys
+                if ref in comparable_passes:
+                    token = next(value for kind, value, _ in keys if kind == "example")
+                    passes[token].add(f"{identity}/{ref}")
+                    continue
                 failed.remove(ref)
                 # The final supervised action may occur inside a longer new conversation.
                 last = None
-                for kind, token, _ in checks.inspect_row(row).keys:
+                for kind, token, _ in keys:
                     if kind == "final_target":
                         last = token
                     elif kind in ("example", "answer", "reasoning", "tool_call", "python_body"):
@@ -209,7 +220,21 @@ def prior_failures(roots):
                     witnesses["final_target", last] = f"{identity}/{ref}"
         if failed:
             raise ValueError(f"missing original examples from {identity}")
-    return witnesses, history
+    return witnesses, history, passes
+
+
+def prior_pass_refs(db, passes, selected):
+    """Join only after both draws. Keep these links out of findings and review forms."""
+    matches = {}
+    query = """
+        SELECT r.ref FROM marks m JOIN rows r ON m.rid = r.rid
+        WHERE m.kind = 'example' AND m.digest = ? AND m.held = 0
+    """
+    for token, peers in passes.items():
+        for (ref,) in db.execute(query, (token,)):
+            if ref in selected:
+                matches[ref] = sorted(peers)
+    return matches
 
 
 def ingest(db, args, side, prior):
@@ -502,7 +527,7 @@ def scan(args):
                 side_hash.update(raw)
                 yield raw
 
-        prior, history = prior_failures(args.prior_review)
+        prior, history, passes = prior_reviews(args.prior_review)
         inputs, totals, strata = ingest(db, args, side() if args.checks else None, prior)
         if args.expect:
             verify_inputs(inputs, args.expect)
@@ -519,7 +544,7 @@ def scan(args):
             "checks_sha256": side_hash.hexdigest() if args.checks else None,
             "scripts": {
                 p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in (Path(__file__), Path(checks.__file__))
+                for p in (Path(__file__), Path(checks.__file__), Path(checks.signals.__file__))
             },
             "python": sys.version.split()[0],
             "seed": args.seed,
@@ -542,6 +567,8 @@ def scan(args):
             "targeted": targeted,
             "review_rows": review_rows(db, sample, targeted),
         }
+        if passes:
+            report["prior_pass_refs"] = prior_pass_refs(db, passes, report["review_rows"])
     report["audit_id"] = checks.digest(report).hex()
     review_forms(args, report, out)
     # This is the completion marker. Never reuse a directory from a failed attempt.

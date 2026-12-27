@@ -36,6 +36,16 @@ trainer looks correct.
 | Graders, metrics, leakage, selection, gates and regression tests                     | 12–15           |
 | Recovery, invalidated artifacts and a worked audit                                   | 16–17           |
 
+## Before running anything that can execute dataset code
+
+Trace the builder, filters, test discovery, replay and graders **before**
+invoking them. Imported solutions, assertions, examples, fixtures and generated
+outputs are untrusted even in a local cache or an earlier successful build.
+Start with static inspection. Use the
+[execution checks](references/automatic-review.md#check-the-execution-boundary)
+before any path that can run them. If isolation is unavailable, keep working
+from inert records, trusted fixtures and receipts. Report the missing evidence.
+
 ## Establish the contract
 
 - Read applicable repo instructions. Trace the actual entry point, effective
@@ -75,10 +85,16 @@ from authorized sources. Explain the specific gap in the project's own terms.
 - Run independent checks on every applicable row. Review intermediate steps,
   actions and final answers separately. Distinguish a failed check from missing
   evidence, a heuristic flag and a confirmed defect.
-- Perform semantic review on a frozen stratified sample, including rows with no
-  flags. Investigate high-risk cases separately. Report coverage, weighted
-  estimates, uncertainty, unresolved cases and affected sources. If data or
-  permissions are missing, say which claims remain untested.
+- Before recommending publication, calibration or training, run a fresh blind
+  review on the **final candidate**. Review unflagged and check-passing
+  examples. Do this offline when a representative build exists. Treat each
+  changed release as a new population. A mechanical replay, an empty review
+  ledger or a dry run leaves this step open.
+- Investigate high-risk cases separately. Report weighted estimates, uncertainty
+  and exposure by source. Name what each check established on missed failures
+  and report gaps. Apply the
+  [whole-demonstration checks](references/corpus-audit.md#look-for-failures-that-survive-local-checks)
+  to context, reasoning, actions and visible answers.
 
 ## Find the first divergence
 

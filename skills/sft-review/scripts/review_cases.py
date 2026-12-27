@@ -61,11 +61,11 @@ def findings(report, path):
 def checked_refs(report, path):
     """A passing check and no applicable check both produce no failure flag."""
     if not report["checks_sha256"] and not path:
-        return set()
+        return {}
     if not path or not report["checks_sha256"]:
         raise ValueError("provide --checks exactly when the original scan used it")
     fingerprint = hashlib.sha256()
-    checked = set()
+    checked = {}
     lines = audit.lines(path)
     for entry in report["inputs"]:
         if entry["role"] != "train":
@@ -81,7 +81,7 @@ def checked_refs(report, path):
                 if not isinstance(record, dict):
                     raise ValueError("invalid checks file")
                 if record["checks"]:
-                    checked.add(ref)
+                    checked[ref] = set(record["checks"])
     if next(lines, None) is not None or fingerprint.hexdigest() != report["checks_sha256"]:
         raise ValueError("checks file differs from the scan")
     return checked
@@ -96,25 +96,42 @@ def compare(report, args):
     def tabulate(refs):
         by_verdict = {}
         missed = []
+        checks_on_failures = {}
+        conflicts = {}
         for ref in refs:
             verdict = reviews[ref]["verdict"] if ref in reviews else "pending"
             counts = by_verdict.setdefault(verdict, Counter())
             codes = issues.get(ref, set())
-            failed = any(k.startswith("fail.") for k in codes)
-            unknown = any(k.startswith("unknown.") for k in codes)
-            if (failed or unknown) and ref not in checked:
+            names = checked.get(ref, set())
+            failed = {k.removeprefix("fail.") for k in codes if k.startswith("fail.")}
+            unknown = {k.removeprefix("unknown.") for k in codes if k.startswith("unknown.")}
+            if not (failed | unknown) <= names:
                 raise ValueError("reference findings disagree with check coverage")
             counts.update(
                 rows=1,
                 no_flags=int(not codes),
-                no_checks=int(ref not in checked),
-                all_applied_checks_pass=int(ref in checked and not (failed or unknown)),
-                any_failed_check=int(failed),
-                any_unknown_check=int(unknown),
+                no_checks=int(not names),
+                all_applied_checks_pass=int(bool(names) and not (failed or unknown)),
+                any_failed_check=int(bool(failed)),
+                any_unknown_check=int(bool(unknown)),
             )
-            if verdict == "fail" and not codes:
-                missed.append(ref)
-        return {"by_verdict": by_verdict, "unflagged_failures": missed}
+            if verdict == "fail":
+                if peers := report.get("prior_pass_refs", {}).get(ref):
+                    conflicts[ref] = peers
+                if not codes:
+                    missed.append(ref)
+                for name in names:
+                    status = "fail" if name in failed else "unknown" if name in unknown else "pass"
+                    tally = checks_on_failures.setdefault(
+                        name, {"pass": 0, "fail": 0, "unknown": 0}
+                    )
+                    tally[status] += 1
+        return {
+            "by_verdict": by_verdict,
+            "unflagged_failures": missed,
+            "checks_on_failures": checks_on_failures,
+            "prior_pass_conflicts": conflicts,
+        }
 
     return {
         "audit_id": report["audit_id"],

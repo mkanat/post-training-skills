@@ -239,11 +239,21 @@ Pass `--data-config PATH` for the proposed data recipe when the source mix
 changes. The replay reports retired imports separately and checks intermediate
 Python tool failures. The independent scan also flags incompatible seasons,
 incorrect fret care and missing punctuation after requested paragraph openers.
+Check `review_coverage`, `ledger_sha256` and the verdicts. A full replay of a
+project’s `packed` directory uses its working review forms by default. Supply
+`--reviews` for separate ledgers. Resolve pending decisions, explain uncertainty
+and rerun after adjudication. An empty `unresolved_failures` list with no
+decisions says nothing about content. Verify the original imported-code worker's
+boundary from the producer and receipt, including candidates excluded before
+packing.
+
 For a newly built corpus run the full replay with `--require-clean` and the
-actual data config. It fails on any exclusion or generator mismatch. For each
-matching basic, broad or contract Python reference it also runs the answer
-rebuilt by the trusted local generator against its private examples in the
-project's batch verifier. It reports `local.tested_python_rows` and
+actual data config. It fails on any exclusion or generator mismatch, an empty
+random sample, missing decisions or uncertain verdicts. For mechanical checks
+before reviewing the candidate, omit `--require-clean`. For each matching basic,
+broad or contract Python reference it also runs the answer rebuilt by the
+trusted local generator against its private examples in the project's batch
+verifier. It reports `local.tested_python_rows` and
 `local.generated_python_cases`. The executable text and cases come only from the
 trusted generator. These checks establish consistency with the example outputs.
 Review the user-visible contract and the oracle separately. When panels are

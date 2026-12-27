@@ -3,6 +3,41 @@
 The user can invoke `$sft-review` in the current checkout. These instructions
 are for the agent. Use the project's vocabulary in the review.
 
+## Check the execution boundary
+
+Follow a raw candidate and its test suite to every place either can execute,
+including before rejection, test collection, worker startup, cache replay,
+custom loaders and fallback paths. A trusted project can run untrusted data.
+Inspect project imports before using an adapter. Use a trusted interpreter and
+dependencies. Avoid project startup hooks and automatic loading of remote code.
+
+- Read existing artifacts as data first. The portable scanner reads text and
+  parses syntax. A `filesystem_deletion_code` finding highlights some deletion
+  calls in messages and supplied tests. Its absence gives no execution
+  assurance. Inspect raw candidates and preserve `unit_tests`, `tests`,
+  `test_cases` or `test_code` when available. `python_null_only_tests` detects
+  simple suites that only expect a null return, even when the asserted calls
+  should have observable side effects. Verify actual output or state
+  independently. The packed corpus can omit both dangerous rejected candidates
+  and the tests that supply their arguments.
+- For executable checks require an authorized, disposable, independently
+  isolated worker. Deny access to host paths, mounted data, credentials,
+  external services and networking. Limit CPU, wall time, processes and memory.
+  Give the worker only the candidate and case inputs. Keep reference answers and
+  verdict logic outside its control. Treat returned data as untrusted. A
+  subprocess, a different UID, static import screening or a
+  [Python audit hook](https://docs.python.org/3/library/sys.html#sys.addaudithook)
+  alone cannot provide that boundary.
+- Verify the effective deployment settings and the worker's actual isolation.
+  Use harmless controls that must succeed and denied operations on synthetic
+  resources that must fail. Test the refusal path for missing isolation and
+  wrapped or cached loaders. Never fall back to local execution of imported
+  data. Separate wrong answers and deterministic work limits from timeouts,
+  startup errors and missing infrastructure.
+- If earlier execution reached the host, pause that path. Preserve provenance
+  and logs, identify possible side effects and surface incident follow-up. Do
+  not rerun the suspect payload to establish impact.
+
 ## Start with the active run
 
 1. Read the repository instructions and locate the trainer, dataset loader,
@@ -15,7 +50,11 @@ are for the agent. Use the project's vocabulary in the review.
    defaults draw up to 20 records per source, domain and stratum with seed 42,
    plus up to two extra cases per issue. Choose a larger draw when a decision
    needs a tighter bound. A pilot can expose a defect without establishing a
-   release threshold.
+   release threshold. For a new recipe, finish a blind sample on the final
+   offline candidate before recommending a release. Use a fresh seed after
+   tuning. Allocate enough independent review to high-exposure strata to answer
+   the decision. Any follow-up selected after looking at errors is diagnostic. A
+   zero-size draw supports mechanical replay only.
 3. Run the [project scanner](../scripts/audit_project.py) with a trusted Python
    3.10+ interpreter. Set `SKILL` yourself to this skill's directory. A
    standard-library installation works for ordinary text files. No network,
@@ -56,13 +95,13 @@ Never infer a clean corpus from the exit code.
   limited to 128 MiB. For larger wrappers export ordered JSONL using the
   project's reader.
 - Verify field mappings on real records. The tool handles messages, plain prompt
-  and completion, instruction and output, question and answer, ShareGPT
-  conversations and chat prompt and completion arrays. The latter treat prefix
-  replies as context. Verify roles, masks, tool arguments, reasoning, additional
-  inputs, truncation and the generation boundary against the active collator.
-  Inspect any invalid records and unsupported fields. A reference such as `2:17`
-  means logical record 17 of input 2, counting from one. `--keep-views`
-  preserves the normalized JSONL for inspection.
+  and completion, instruction and output, plain input and output, question and
+  answer, ShareGPT conversations and chat prompt and completion arrays. The
+  latter treat prefix replies as context. Verify roles, masks, tool arguments,
+  reasoning, additional inputs, truncation and the generation boundary against
+  the active collator. Inspect any invalid records and unsupported fields. A
+  reference such as `2:17` means logical record 17 of input 2, counting from
+  one. `--keep-views` preserves the normalized JSONL for inspection.
 - For unknown schemas, binary packs, cloud-backed streams or ambiguous splits,
   read the code that actually prepares batches. Use authorized readers to write
   a small reusable exporter in private scratch space. Preserve source, split,
@@ -102,11 +141,15 @@ python3 -B -E "$SKILL/scripts/audit_project.py" "$dataset" \
 ```
 
 The scanner verifies the previous decisions and selected examples against their
-original report. It compares only confirmed failures. It records decision hashes
-and counts in `prior_reviews` and reports any pending earlier decisions. If a
-previous review was redacted, recover the verified examples from the authorized
-input before comparing. Do not infer a failed example's content from the
-reviewer's explanation.
+original report. It compares only confirmed failures for recurrence flags. After
+sampling it also links exact verified earlier passes to selected rows. Keep
+`scan/report.json` private during the blind review. After adjudication inspect
+`prior_pass_conflicts` for new failures on identical conversations. Redacted
+earlier passes without verifiable text are skipped. The scanner records decision
+hashes and counts in `prior_reviews` and reports any pending earlier decisions.
+If a previous review was redacted, recover the verified examples from the
+authorized input before comparing. Do not infer a failed example's content from
+the reviewer's explanation.
 
 Inspect `prior_` findings after the blind review. Each includes one earlier
 `audit_id/shard:line` reference. Check complete examples, the last supervised
@@ -137,8 +180,12 @@ by the scanner, independently of paths and the semantic sample seed. It cannot
 see a transformation absent from those views. Inspect the first differing stage
 even if total rows match. For executable tests check dependence on wall time,
 unordered collections, random seeds and unresolved timeouts. Preserve any
-mismatch as a regression case. A successful pair only establishes agreement for
-the two outputs compared.
+mismatch as a regression case. Compute common payloads separately from physical
+order, packing, scheduled membership, loss masks and scored totals. Match
+repeated records with multiplicity. Report denominators for each. Reserve
+byte-identical claims for matching bytes. A pair of different builds cannot
+attribute changed admissions to a runtime, timeout or worker setting without
+controlled evidence.
 
 ## Check labels and finish the review
 
@@ -159,7 +206,10 @@ the two outputs compared.
    working copies in `reviews/`. The original forms in `scan/` remain unchanged.
    Document reviewer identity, independence and any adjudication. Never fill
    missing decisions from flags.
-3. Refresh the totals and compare missed defects after adjudication.
+3. Refresh the totals and compare missed defects after adjudication. Check for
+   conflicting verdicts on identical historical examples. Resolve disagreements
+   against the full evidence and keep both audit identities. Apply the same
+   rubric to all candidates.
 
 ```sh
 python3 -B -E "$SKILL/scripts/audit_project.py" --finish "$run" \
@@ -169,7 +219,10 @@ python3 -B -E "$SKILL/scripts/audit_project.py" --finish "$run" \
 4. Inspect `REPORT.md`, `summary.json`, `comparison.json` and the machine
    findings. Follow recurring patterns to their source and measure affected
    records and exposure against the eligible denominator. Keep targeted cases
-   separate. Report remaining uncertainty, what was actually checked and what
+   separate. Inspect `checks_on_failures` in each queue and identify which
+   properties passed on wrong solutions. A parse, answer-shape check or
+   producer's aggregate test count cannot verify an individual solution's
+   semantics. Report remaining uncertainty, what was actually checked and what
    can change the decision. Provide the private report location and retain
    reusable adaptation steps. Continue through the applicable training,
    checkpoint, grader and regression checks in the skill.

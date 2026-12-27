@@ -12,7 +12,12 @@ from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING or __package__:
+    from . import sft_signals as signals
+else:
+    import sft_signals as signals
 
 
 class InvalidRow(ValueError):
@@ -158,7 +163,7 @@ def _wrong_type(value, spec):
     )
 
 
-def _check_call(call, declarations, view, *, compare):
+def _check_call(call, declarations, view, user, *, compare):
     """Check the declared top level without resolving references or running a tool."""
     view.tool_calls += 1
     function = _function(call)
@@ -178,6 +183,9 @@ def _check_call(call, declarations, view, *, compare):
         view.flags.add("invalid_tool_arguments")
         return name
     if compare and args:
+        signals.call_arguments(user, args, view.flags)
+        if isinstance(title := args.get("title"), str) and title:
+            view.titles.append(title)
         # Call IDs and surrounding tool schemas can change between exports.
         view.keys.append(("tool_call", digest([name, args]), None))
     schema = declarations.get(name)
@@ -200,7 +208,7 @@ def _check_call(call, declarations, view, *, compare):
     return name
 
 
-def _observe_tools(message, pending, seen, declarations, view, *, compare):
+def _observe_tools(message, pending, seen, declarations, view, user, *, compare):
     flags = view.flags
     if message["role"] in ("system", "developer") and message.get("tools") is not None:
         _declare(message["tools"], declarations, flags)
@@ -227,8 +235,10 @@ def _observe_tools(message, pending, seen, declarations, view, *, compare):
         call_id = call["id"]
         if call_id in seen:
             flags.add("reused_call_id")
-        pending[call_id] = _check_call(call, declarations, view, compare=compare)
+        pending[call_id] = _check_call(call, declarations, view, user, compare=compare)
         seen.add(call_id)
+    if compare and len(calls) > 1:
+        signals.parallel_calls(user, [name for name in pending.values() if name], flags)
 
 
 _ECHO = re.compile(
@@ -247,7 +257,7 @@ _DIVISION = re.compile(
 
 
 _TOTAL_WORDS = re.compile(
-    r"\b(?:response|answer|email|essay|letter|output|last paragraph|final paragraph) "
+    r"\b(?:response|answer|email|essay|letter|output|summary|last paragraph|final paragraph) "
     r"(?:(?:that |which )?(?:is |has |contains |(?:must|should) (?:be|have|contain) ))"
     r"(exactly|at most|no more than|at least|less than) (\d{1,5}) words?\b"
     r"(?! (?:per|each|in|of)\b)",
@@ -261,7 +271,8 @@ _RAW_JSON = re.compile(
 _NO_TOOL = re.compile(
     r"\bI(?: will|'ll|'ve| have| just) (?:also |now |already |successfully )?"
     r"(?:send|sent|set|schedule[ds]?|book(?:ed)?)\b[^.!?\n]{0,48}"
-    r"\b(?:reminder|invitation|invite|meeting|appointment|email|reservation|flight)\b",
+    r"\b(?:reminder|invitation|invite|meeting|appointment|email|reservation|flight)\b"
+    r"|(?:would you like me to|i can|i will) look up [^.!?\n]{0,40}\b(?:phone number|address|opening hours)\b",
     re.IGNORECASE,
 )
 _DEMO_TAIL = re.compile(
@@ -275,8 +286,11 @@ _PRINT = re.compile(
 
 
 def _inspect_requirements(user, text, flags):
+    signals.instructions(user, text, flags)
     if "word" in user.lower():
         for m in _TOTAL_WORDS.finditer(user):
+            if user[: m.start()].lower().endswith(("each ", "every ")):
+                continue
             scope = text
             if "paragraph" in m[0].lower():
                 scope = re.split(r"\n\s*\n", text)[-1]
@@ -309,7 +323,6 @@ def _inspect_answer(user, answer, view):
     """These are review leads. Extractive tasks and exported variables can be intentional."""
     flags = view.flags
     text = answer.strip()
-    _inspect_requirements(user, text, flags)
     if len(text) >= 40 and text[:100] in user and not _ECHO.search(user):
         flags.add("prompt_contains_answer")
     blocks = list(python_blocks(answer))
@@ -339,7 +352,11 @@ def _inspect_answer(user, answer, view):
         suffix = re.split(r"\r\n?|\n", block)[body[-1].end_lineno :]
         if _DEMO_TAIL.search("\n".join(suffix)):
             flags.add("python_trailing_demo")
-    if _PRINT.search(user) and not any(
+    signals.python_contract(user, tree, flags)
+    line_io = re.search(r"\bfirst line (?:contains|consists|of input)\b", user, re.I) and re.search(
+        r"\b(?:single line (?:containing|of)|standard output|stdout)\b", user, re.I
+    )
+    if (_PRINT.search(user) or line_io) and not any(
         isinstance(node, ast.Call)
         and (
             (isinstance(node.func, ast.Name) and node.func.id == "print")
@@ -408,6 +425,7 @@ class View:
     reasoning_turns: int = 0
     tool_calls: int = 0
     calls_with_schema: int = 0
+    titles: list[str] = field(default_factory=list)
     supervised_turns: int = 0
     final: str | None = None
 
@@ -441,7 +459,26 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
     folded = prefix.copy()
     seen, pending, declarations = set(), {}, {}
     last_user = ""
+    directives = []
+    user_turns = 0
     supervised_call = False
+    for field_name in row.keys() & {
+        "tests",
+        "test",
+        "test_cases",
+        "unit_tests",
+        "test_code",
+        "code",
+    }:
+        value = row[field_name]
+        if isinstance(value, str) and value.lstrip().startswith("["):
+            try:
+                value = parse(value)
+            except InvalidRow:
+                pass
+        signals.execution_risk(value, view.flags)
+        if field_name != "code" and signals.null_only_tests(value):
+            view.flags.add("python_null_only_tests")
     if row.get("tools") is not None:
         _declare(row["tools"], declarations, view.flags)
     for i, message in enumerate(messages):
@@ -460,6 +497,7 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
             seen,
             declarations,
             view,
+            last_user,
             compare=heldout or message.get("weight", 1) == 1,
         )
         text = message.get("content")
@@ -471,7 +509,12 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
             view.flags.add("replacement_character")
         if supervised_result and _failed_result(text):
             view.flags.add("supervised_tool_failure")
+        signals.execution_risk(text, view.flags)
+        if role in ("system", "developer") and text:
+            directives.append(text)
         if role == "user":
+            view.titles.clear()
+            user_turns += 1
             last_user = text
             if not text.strip():
                 view.flags.add("empty_user")
@@ -485,12 +528,31 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
             supervised_call = bool(weight and message.get("tool_calls"))
         if role == "assistant" and (heldout or weight):
             _inspect_answer(last_user, text, view)
+            if not message.get("tool_calls"):
+                for instruction in (*directives, last_user):
+                    _inspect_requirements(instruction, text.strip(), view.flags)
+                signals.dialogue(last_user, text, view.flags)
+                if i and messages[i - 1]["role"] == "tool":
+                    signals.tool_answer(view.titles, text, view.flags)
+                if not seen:
+                    signals.unverified_claims(last_user, text, view.flags)
+                if (
+                    i >= 2
+                    and "listen to" in last_user.lower()
+                    and "enjoy listening to" in text.lower()
+                    and messages[i - 2]["role"] == "assistant"
+                    and "would you like to listen to"
+                    in (messages[i - 2].get("content") or "").lower()
+                    and not any("play" in name.lower() for name in declarations)
+                    and not re.search(r"\b(?:can['’]t|cannot|unable|link)\b|https?://", text, re.I)
+                ):
+                    view.flags.add("possible_unsupported_playback")
             if (
                 not declarations
                 and not seen
                 and _NO_TOOL.search(text.replace("\u2019", "'"))
                 and not re.search(
-                    r"\b(?:pretend|draft|role[- ]?play|fictional|dialogue|story)\b",
+                    r"\b(?:pretend|draft|rewrite|role[- ]?play|fictional|dialogue|story)\b",
                     last_user,
                     re.IGNORECASE,
                 )
@@ -512,6 +574,12 @@ def inspect_row(row: dict[str, Any], *, heldout: bool = False) -> View:
                 if "\ufffd" in rationale:
                     view.flags.add("replacement_character")
                 _inspect_text(rationale, view.flags)
+                if user_turns == 1 and re.search(
+                    r"\b(?:the )?user (?:previously|earlier) (?:asked|requested|said)\b",
+                    rationale,
+                    re.I,
+                ):
+                    view.flags.add("possible_invented_history")
                 if len(rationale.strip()) >= 80:
                     view.keys.append(("reasoning", digest(_fold(rationale)), None))
             if i == len(messages) - 1 and not message.get("tool_calls"):

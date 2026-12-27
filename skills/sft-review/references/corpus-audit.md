@@ -223,6 +223,55 @@ errors and evidence in a private ledger. Keep different claims separate.
 | Grounded and factual answers      | Trace each material claim and citation to evidence available at that turn. Check contradictions, missing evidence and appropriate abstention. Mark unsupported facts unresolved when no trusted source is available.                              |
 | Instructions, dialogue and policy | Check **all** explicit constraints together, instruction priority, edits, requested format, necessary information, unrequested loops, refusals and permitted alternatives. Review language and nuanced judgments with qualified readers.          |
 
+### Look for failures that survive local checks
+
+Inspect the final rendered training example and compare it to the raw source.
+Before accepting any answer review the entire conversation. The scanner's
+English-language signals prioritize investigation. They do not make rejection
+decisions. Measure each family on its own eligible population, inspect
+counterexamples, and count the union of affected records before summing tokens.
+
+- **Dialogue and instructions.** Split each turn into request, supplied material
+  and response. Look for an answer or follow-up spliced into a user message,
+  including short first-person continuations. Preserve deliberate quotations,
+  source documents and editing tasks. Trace each role's instructions through
+  normalization, every supervised turn and the last visible answer. Check
+  required emoji versus optional or forbidden use, actual paragraph starts,
+  scoped counts, unresolved slots, literal brackets interrupting words, and
+  language changes. A script or a bracket alone is weak evidence. Check for
+  invented conversation history in reasoning and for promises without an
+  available capability.
+- **Programs.** Write down the required input interface and output channel.
+  Exercise both with independent cases inside the verified boundary. Try
+  punctuation inside tokens, boolean versus numeric JSON values, empty and
+  nested structures, and sample inputs that distinguish a function return from
+  program output. Verify the exact transformed program against the
+  specification. Record which rows had only syntax, examples, upstream tests or
+  genuinely independent checks.
+- **Math.** Solve the stated problem. Look for an appended replacement question,
+  missing parameters silently supplied, incompatible integer counts and repeated
+  rounding. Recompute exact equalities before inspecting the boxed result. Later
+  approximate wording cannot make a false exact equality true. Distinguish a
+  stated rounding rule from an invented one.
+- **Tools.** Read argument descriptions and trace values to prior evidence.
+  Check a scalar year against a range, a title against the requested person, and
+  every parallel update against the time its inputs became known. Distinguish a
+  search result from authority to act. Verify claimed success, returned
+  payloads, simulated placeholders and the requested final serialization.
+- **Factual and rewritten text.** Align key claims, attribution, quantities,
+  qualifications and omissions against the source. Check dates and actual
+  support for changing facts, software instructions and safety advice. Trace
+  each material claim to evidence or mark it unresolved. Inspect persona and
+  task fidelity beyond a matching opener.
+
+For every confirmed family, test a changed prompt with the same problem and a
+similar valid example. Compare historical failures, passes and uncertain cases.
+Use content-specific exclusion only when broader rules would remove valid
+answers. Reassess the replacement mixture, retain prior examples as regression
+evidence, and use a new blind draw to measure residual risk. Report how many
+reviewed failures still had no signal. Retrospective detection on development
+examples cannot estimate performance on new data.
+
 ### Attach evidence without executing corpus code
 
 Use `--checks checks.jsonl` with a trusted file in **training shard order**.

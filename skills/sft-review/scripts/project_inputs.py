@@ -371,6 +371,10 @@ def adapt(row):
         if row.keys() & {"question", "conversations"}:
             raise ValueError("ambiguous example format. Trace the active reader")
         return "original", row
+    if not row.keys() & SHAPES and {"input", "output"} <= row.keys():
+        fields = row.copy()
+        fields["instruction"] = fields.pop("input")
+        return "input_output", fields
     if "conversations" in row:
         messages = []
         turns = row["conversations"]

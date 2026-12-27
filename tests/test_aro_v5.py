@@ -760,7 +760,8 @@ class PackedFixtureTest(unittest.TestCase):
                 tokenizer_sha256=data.manifest["tokenizer_sha256"],
                 is_fixture=True,
             )
-            m = verify_build(b.build)
+            # This writer fixture has no publication receipt. Still verify hashes and masks.
+            m = verify_build(b.build, require_complete=False)
             stats = {
                 "total_records": m.total_records,
                 "total_scored": sum(m.domain_scored_tokens.values()),

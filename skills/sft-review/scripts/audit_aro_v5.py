@@ -22,7 +22,13 @@ AUDIT = HERE / "audit_corpus.py"
 
 def provenance(use_spans):
     directory = HERE / "aro_v5"
-    files = [Path(__file__), AUDIT, HERE / "sft_checks.py", *sorted(directory.glob("*.py"))]
+    files = [
+        Path(__file__),
+        AUDIT,
+        HERE / "sft_checks.py",
+        HERE / "sft_signals.py",
+        *sorted(directory.glob("*.py")),
+    ]
     if use_spans:
         files.append(directory / "spans.cpp")
     reader = {}
