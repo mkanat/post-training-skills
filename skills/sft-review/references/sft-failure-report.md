@@ -402,6 +402,21 @@ Compare [IFEval](https://arxiv.org/abs/2311.07911),
 deliberately feed an output that satisfies the superficial rule while failing
 the actual task.
 
+Audit a sample of real passes on **every** model. For example, a two-item
+check can accept one suggestion repeated on two lines. Count exact duplicates
+within the same response and inspect paraphrases for redundant advice. Check
+whether repetition is allowed or required. Across responses, remove variable
+headers and compare bodies on requests that actually require different
+content. A shared answer can be appropriate when only the header changes.
+Keep these diagnostics separate from the frozen score.
+
+Check what the model had to do to produce the content. Formatting supplied
+notes, drafting a plausible fictional example and reporting real events from
+missing evidence demand different behavior even if the requested layout is
+identical. Audit coverage of these operations separately. Keep enough private
+evidence for both checkpoints to replay the comparison. A verdict and response
+length cannot identify repeated or unsupported content.
+
 ## 14 Aggregation and decisions
 
 | ID  | Failure and how it misleads                                                                                                                                                     | Check and repair                                                                                                                                                                                                                                                                        |

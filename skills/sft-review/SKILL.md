@@ -179,7 +179,9 @@ shared code, fixtures or cached artifacts could spread a defect.
    reference and current incumbent can be three different models. Compare
    candidate and incumbent by stable item ID under one protocol. Account for
    missing, duplicate, empty, malformed and failed cases. Test graders with both
-   a valid alternative and a plausible wrong answer. Keep generated code inside
+   a valid alternative and a plausible wrong answer. Inspect output from both
+   models on passing cases too. Look for repeated items, generic filler and
+   responses that ignore changes to the input (§13). Keep generated code inside
    approved isolation. When changing decoding for speed, compare direct and
    optimized runs over several steps, including a partial batch, early stops and
    seeded sampling. Verify the optimized path actually ran. Recheck time and
