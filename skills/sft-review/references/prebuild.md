@@ -73,6 +73,14 @@ endpoint distance and the count of missing integers differ. If the prompt
 requests verification, check that the answer actually checks its result. Test an
 otherwise correct answer with that step missing.
 
+Challenge the checker itself. Include a program that memorizes every shown
+and built-in example but fails on an unseen valid input. Try swapping
+arguments when the total stays the same, altering one intermediate state,
+moving a qualifier or changing a label while keeping the number. Demand
+that decisive mutations fail and valid alternatives still pass. Record
+which actual templates, styles and cases each check covered. Distinguish
+a full pass over selected records from a proof over every possible input.
+
 Re-evaluate grouping on the _visible_ problem. Vary unused random draws and swap
 interchangeable operands. Check whether equivalent requests can enter different
 splits. Distinguish possible collisions from measured overlap. Verify held-out
@@ -152,7 +160,9 @@ evidence leave the cause unresolved.
 
 Before looking at answers, choose a fresh seed, rubric, thresholds, independent
 adjudication and sample expansion rule. Read these from the project where
-specified. Do not invent release thresholds. Create `plan` in scratch. Use `{}`
+specified. Do not invent release thresholds. When designing a new rule, use
+the [decision guidance](reviewer-reliability.md#decide-what-would-be-enough).
+Create `plan` in scratch. Use `{}`
 if there are no numeric rules. This example illustrates a project's limits.
 
 ```json

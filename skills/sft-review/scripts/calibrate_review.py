@@ -88,8 +88,22 @@ def roster(digest, cases, seed, reader):
     return identity, {f"1:{n}": cases[name] for n, name in enumerate(ordered, 1)}
 
 
+def panel(args):
+    """Check exact rendered content even if case IDs or references have changed."""
+    digest, cases = reference(args.key)
+    rows = {audit.checks.digest(c["row"]) for c in cases.values()}
+    prior = []
+    for path in args.exclude_key:
+        earlier, seen = reference(path)
+        if any(audit.checks.digest(c["row"]) in rows for c in seen.values()):
+            raise ValueError("control already used on an excluded panel")
+        prior.append(earlier)
+    return digest, cases, prior
+
+
 def prepare(args):
-    identity, table = roster(*reference(args.key), args.seed, args.reader)
+    digest, cases, _ = panel(args)
+    identity, table = roster(digest, cases, args.seed, args.reader)
     if args.out.suffix == ".gz":
         raise ValueError("use an uncompressed form")
     with open(args.out, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as stream:
@@ -141,7 +155,7 @@ def summary(cases, readers):
 
 
 def score(args):
-    digest, cases = reference(args.key)
+    digest, cases, prior = panel(args)
     readers, receipts = {}, {}
     for reader, filename in args.votes:
         if reader in readers:
@@ -170,8 +184,17 @@ def score(args):
         readers[reader] = {table[ref]["case"]: vote["verdict"] for ref, vote in votes.items()}
     result = {
         "key_sha256": digest,
+        "excluded_key_sha256": prior,
         "seed": args.seed,
         "readers": receipts,
+        "case_votes": {
+            k: {
+                "row_sha256": audit.checks.digest(c["row"]).hex(),
+                "reference": c["verdict"],
+                "votes": {name: answers[k] for name, answers in readers.items()},
+            }
+            for k, c in cases.items()
+        },
         "overall": summary(cases, readers),
         "families": {
             family: summary({k: c for k, c in cases.items() if c["family"] == family}, readers)
@@ -196,6 +219,10 @@ def main():
     for command in (make, evaluate):
         command.add_argument("key", type=Path)
         command.add_argument("--seed", type=int, required=True)
+        command.add_argument(
+            "--exclude-key", type=Path, action="append", default=[],
+            help="reject repeated rendered controls from this previous key (repeatable)",
+        )
     args = parser.parse_args()
     try:
         args.run(args)

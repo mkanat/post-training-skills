@@ -105,6 +105,26 @@ class BlindCalibrationTest(unittest.TestCase):
         self.assertEqual(r["families"]["group0"]["clean_withheld"], ["secret4"])
         self.assertFalse(r["families"]["group1"]["defects_accepted"])
         self.assertNotIn("Visible answer", str(r))
+        self.assertEqual(set(r["case_votes"]), {c["case"] for c in self.controls})
+        self.assertEqual(len({c["row_sha256"] for c in r["case_votes"].values()}), 6)
+        self.assertEqual(r["case_votes"]["secret0"]["reference"], "fail")
+        self.assertEqual(r["case_votes"]["secret0"]["votes"], {"a": "pass", "b": "pass"})
+        self.assertEqual(r["case_votes"]["secret3"]["votes"], {"a": "pass", "b": "fail"})
+
+    def test_exclude_earlier_panels_by_content_even_with_new_ids(self):
+        previous = self.root / "old.jsonl"
+        old = [dict(c, case="prior" + c["case"]) for c in self.controls[:2]]
+        write(previous, old)
+        out = self.root / "never-created.jsonl"
+        self.invoke("prepare", "--exclude-key", previous, "--reader", "b", "--out", out, status=2)
+        self.assertFalse(out.exists())
+        a = self.ballot("a", ["pass"] * 6)
+        self.invoke("score", "--votes", "a", a, "--exclude-key", previous, status=2)
+        write(previous, [dict(c, row=dict(c["row"], prompt=c["case"])) for c in old])
+        self.invoke("prepare", "--exclude-key", previous, "--reader", "b", "--out", out)
+        r = json.loads(self.invoke("score", "--votes", "a", a, "--exclude-key", previous))
+        self.assertEqual(len(r["excluded_key_sha256"]), 1)
+        self.assertNotEqual(r["excluded_key_sha256"][0], r["key_sha256"])
 
     def test_incomplete_substituted_or_reused_ballots_cannot_be_scored(self):
         a = self.ballot("a", ["pass"] * 6)

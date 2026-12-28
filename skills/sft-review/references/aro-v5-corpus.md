@@ -190,7 +190,10 @@ includes the split code hashes so later changes can be identified.
   selected Python tool answers and simple function contracts. They also check
   syntax, requested trace presence and explicit word and letter constraints.
   Python is parsed statically. Tool observations are checked for consistency
-  within a transcript. A syntax pass cannot establish program correctness or
+  within a transcript. For example, both “Order” and “We need a quote for”
+  can lead to the same correct shipping calculation. Check the requested
+  action separately. Tools that only return quotes cannot place an order.
+  A syntax pass cannot establish program correctness or
   faithful execution. A trace presence check cannot validate the reasoning.
 - [Follow-up probes](../scripts/aro_v5/patterns.py) look for missing quantities,
   ungrounded numerical arguments, sentence and pronoun constraints, SQL

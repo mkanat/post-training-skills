@@ -191,7 +191,11 @@ def grounded(q, answer):
 def tools(ms):
     """Check each action's arguments and compare the final claim to recorded observations."""
     q = ms[1]["content"]
-    m = re.match(r"Order (\d+) units of (SKU-\d+)\. Our total budget limit is (-?\d+) credits\.", q)
+    m = re.match(
+        r"(?:Order|We need a quote for) (\d+) units of (SKU-\d+)\. "
+        r"Our total budget limit is (-?\d+) credits\.",
+        q,
+    )
     if not m:
         return None
     count, sku, budget = int(m[1]), m[2], int(m[3])

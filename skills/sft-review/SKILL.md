@@ -96,9 +96,10 @@ from authorized sources. Explain the specific gap in the project's own terms.
   [individual check](references/reviewer-reliability.md#individual-check).
 - When screening at scale or reusing approvals, follow the
   [reviewer reliability workflow](references/reviewer-reliability.md). Calibrate
-  on prior misses and clean controls, independently check accepted rows, and
-  trace new failures back to the screening cohort or generator. Repeated misses
-  require a change in method before another large review.
+  on prior misses and independently verified clean controls. Recheck accepted
+  rows, trace new failures to the screening cohort or generator and measure the
+  loss of usable supply. Freeze a defensible stopping rule before scaling.
+  Repeated misses require a change in method before another large review.
 - Identify the population actually audited. Reconcile the roster, split,
   transformed targets and supervised exposure with the build and run. A manifest
   or reconstructed fixture alone cannot establish target quality.

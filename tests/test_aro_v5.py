@@ -554,6 +554,8 @@ class OracleTest(unittest.TestCase):
         )
         m.append({"content": '{"warehouse":"B","within_budget":true,"total_cost":15}'})
         self.assertTrue(oracles.tools(m))
+        m[1]["content"] = m[1]["content"].replace("Order", "We need a quote for")
+        self.assertTrue(oracles.tools(m))
         m[1]["content"] = m[1]["content"].replace("15", "14")
         self.assertFalse(oracles.tools(m))
         m[1]["content"] = m[1]["content"].replace("14", "15")
