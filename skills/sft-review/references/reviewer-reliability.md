@@ -31,11 +31,10 @@ including details that could disprove a plausible answer.
    its subtraction. For example, in 3430 minus 50 the hundreds digit is reduced
    from 4 to 3, then 3 minus 0 gives 3. That reduction did not produce an extra
    digit. The thousands also give 3 minus 0. Both columns are needed to
-   get 3380. Check the rendered result at the user's interface. A copied
-   search result can be faithful to its source and still create a broken
-   relative link when rendered as Markdown in a chat with no base URL. Check
-   whether an attachment exists and whether the user requested a filename.
-   Use the
+   get 3380. Check the rendered result at the user's interface. A copied search
+   result can be faithful to its source and still create a broken relative link
+   when rendered as Markdown in a chat with no base URL. Check whether an
+   attachment exists and whether the user requested a filename. Use the
    [whole-demonstration rubric](corpus-audit.md#look-for-failures-that-survive-local-checks)
    for the other task-specific checks.
 3. **Test the objection.** Point to the explicit instruction, necessary premise
@@ -65,14 +64,13 @@ including details that could disprove a plausible answer.
   cases. Establish reference labels independently of the original votes.
   Recompute disputed examples. Agreement can reflect a shared misreading. Keep
   controls out of training and of probability estimates.
-- Check the **key** before using it to grade readers. Have an independent
-  reader solve the proposed controls blind. For each borderline positive
-  and negative verify the decisive evidence, especially for hand-written
-  repairs, paraphrases, alternate interfaces and implied requirements.
-  Classify genuine ambiguity explicitly. Fix or retire a bad key before
-  freezing the challenge. If discovered later, preserve the original score,
-  show sensitivity to the correction separately and use fresh cases for
-  requalification.
+- Check the **key** before using it to grade readers. Have an independent reader
+  solve the proposed controls blind. For each borderline positive and negative
+  verify the decisive evidence, especially for hand-written repairs,
+  paraphrases, alternate interfaces and implied requirements. Classify genuine
+  ambiguity explicitly. Fix or retire a bad key before freezing the challenge.
+  If discovered later, preserve the original score, show sensitivity to the
+  correction separately and use fresh cases for requalification.
 - Freeze the rubric, task mix, allowable misses and clean losses, stopping rule
   and response to a failed check. Use the project's standards. Where none exist,
   report descriptive results and decide what can be trusted from the evidence.
@@ -84,12 +82,18 @@ including details that could disprove a plausible answer.
   counterexample or unsupported claim. Both check the complete task. Hide prior
   votes, flags, source labels and control status. Keep the first decisions.
   Check full input delivery and actual execution settings before scaling.
-- Interleave hidden controls during production. Track both unique controls
-  and presentations. Repeating a small bank across many batches tests
-  consistency, without providing the same information as new examples.
-  Quarantine decisions made under a failed check. Investigate delivery,
-  rubric, key and reviewer errors before trusting any affected batch. Keep
-  the first votes when asking a fresh reader to investigate.
+- Check that the recorded verdict follows from the written evidence. A reader
+  can start to report a flaw, verify the arithmetic halfway through, then submit
+  the original failure label. A pass can also describe a real error. Include
+  both directions in spot checks of agreements. Preserve the original vote and
+  obtain an independent ruling on conflicts. Record any resulting exclusion
+  separately from the estimated number of actual defects.
+- Interleave hidden controls during production. Track both unique controls and
+  presentations. Repeating a small bank across many batches tests consistency,
+  without providing the same information as new examples. Quarantine decisions
+  made under a failed check. Investigate delivery, rubric, key and reviewer
+  errors before trusting any affected batch. Keep the first votes when asking a
+  fresh reader to investigate.
 - Inspect both missed errors and valid examples withheld, by family and reader.
   Check shared mistakes among **agreements**. Independently verify the decisive
   evidence, especially for correlated errors or pivotal decisions. A model
@@ -137,22 +141,22 @@ python3 -B -E "$cal" score "$key" --seed "$seed" \
   --votes a a-votes.jsonl --votes b b-votes.jsonl > calibration.json
 ```
 
-On a retest, add `--exclude-key "$previous_key"` to both commands, once for
-each previous panel. This checks exact visible records even under different
-case IDs. Check equivalent prompts and related families separately.
+On a retest, add `--exclude-key "$previous_key"` to both commands, once for each
+previous panel. This checks exact visible records even under different case IDs.
+Check equivalent prompts and related families separately.
 
 The report gives each reader's verdicts by reference class, with denominators.
 The private `case_votes` table retains the reference, each vote and a
-fingerprint of the visible row. Use opaque case IDs. Verify joint outcomes
-from this table. Marginal counts alone cannot distinguish shared mistakes
-from errors caught by another reader.
-Each reader's `differences` maps a mismatch back to the blinded reference and
-private case ID for evidence review. It also simulates accepting only unanimous
-passes. Inspect accepted defects, ambiguous accepts, clean examples withheld and
-clean examples unanimously failed. Exit 0 means scoring succeeded. It confers no
-approval. Names and hashes bind forms to the key and reader slots. Establish
-independence, evidence quality and real worker identity separately. These
-deliberately difficult controls cannot estimate corpus prevalence.
+fingerprint of the visible row. Use opaque case IDs. Verify joint outcomes from
+this table. Marginal counts alone cannot distinguish shared mistakes from errors
+caught by another reader. Each reader's `differences` maps a mismatch back to
+the blinded reference and private case ID for evidence review. It also simulates
+accepting only unanimous passes. Inspect accepted defects, ambiguous accepts,
+clean examples withheld and clean examples unanimously failed. Exit 0 means
+scoring succeeded. It confers no approval. Names and hashes bind forms to the
+key and reader slots. Establish independence, evidence quality and real worker
+identity separately. These deliberately difficult controls cannot estimate
+corpus prevalence.
 
 ## Follow the approvals
 
@@ -182,38 +186,42 @@ deliberately difficult controls cannot estimate corpus prevalence.
    [generator checks](prebuild.md#test-the-generator-as-a-family). Recompute
    available tokens after exclusions before committing to an expensive pass.
    Count **screening losses** separately from adjudicated defects and holds
-   caused by failed batches. For a simple random sample of rows within a
-   source, give each sampled row its scored length if withheld and zero
-   otherwise. Multiply the mean by that source's eligible row count to
-   estimate lost exposure. Include sampling uncertainty, batch effects and
-   the optimistic case where every unused eligible record passes. If observed
-   losses alone exceed the reserve, resolve supply before expanding.
+   caused by failed batches. For a simple random sample of rows within a source,
+   give each sampled row its scored length if withheld and zero otherwise.
+   Multiply the mean by that source's eligible row count to estimate lost
+   exposure. Include sampling uncertainty, batch effects and the optimistic case
+   where every unused eligible record passes. If observed losses alone exceed
+   the reserve, resolve supply before expanding.
 5. Resume probability review only with a documented intervention, necessary
    predeclared expansion or a distinct final exposure to assess. Preserve all
    original estimates. A new seed on nearly unchanged data cannot demonstrate a
    repair. If the same mechanism persists after the planned intervention, stop
    and revise the source, generator or method. For genuinely isolated
-   replacements, account for every new exposure, recheck controls and apply the
+   replacements, compare the original and final scheduled identities, masks and
+   scored lengths. Repacking can move rows from an unused tail into the training
+   batches even when no new rows were imported. Check those rows under the same
+   rule as deliberate additions. Reproduce the sample from the original ordered
+   population, design and seed. Matching counts and a seed recorded in a report
+   do not establish which examples were read. Recheck controls and apply the
    project's release rules. Keep the
    [final candidate review](prebuild.md#review-decide-and-verify).
 
 ## Decide what would be enough
 
 When asked to design a release criterion, justify each tolerance using the
-training objective, scale of exposure and cost of a mistake. Separate a
-point estimate from evidence that the residual risk is small enough.
-Predeclare units, affected subgroups, unresolved cases, acceptable decision
-risk, sample size and all opportunities for a second look. A small sample
-with no defects can still leave a large upper bound. Respect project rules
-and document any proposed assumptions.
+training objective, scale of exposure and cost of a mistake. Separate a point
+estimate from evidence that the residual risk is small enough. Predeclare units,
+affected subgroups, unresolved cases, acceptable decision risk, sample size and
+all opportunities for a second look. A small sample with no defects can still
+leave a large upper bound. Respect project rules and document any proposed
+assumptions.
 
-For example, a separate fixed confirmation can sample uniform rows and
-uniform scored positions with replacement. Map positions to whole records.
-Keep repeated draws in the calculation, review each distinct record blind
-and preserve its label across draws. With fixed classifications an exact
-one-sided binomial bound applies to each such sample. It does not apply
-directly to a weighted stratified estimate or diagnose correlated reader
-errors. Account for repeated looks, candidate selection and replacements.
-Stop on a guaranteed failure if allowed. Require all planned evidence to
-pass. Keep targeted discoveries and reviewer controls separate from these
-draws.
+For example, a separate fixed confirmation can sample uniform rows and uniform
+scored positions with replacement. Map positions to whole records. Keep repeated
+draws in the calculation, review each distinct record blind and preserve its
+label across draws. With fixed classifications an exact one-sided binomial bound
+applies to each such sample. It does not apply directly to a weighted stratified
+estimate or diagnose correlated reader errors. Account for repeated looks,
+candidate selection and replacements. Stop on a guaranteed failure if allowed.
+Require all planned evidence to pass. Keep targeted discoveries and reviewer
+controls separate from these draws.

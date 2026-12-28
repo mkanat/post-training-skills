@@ -577,10 +577,85 @@ def tool_answer(titles, text, flags):
         flags.add("possible_simulated_success")
 
 
+def _lowered_characters(tree):
+    """Look for join(c.lower() for c in text), distinct from lowering a whole string."""
+    for call in ast.walk(tree):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "join"
+            and len(call.args) == 1
+            and isinstance(call.args[0], (ast.ListComp, ast.GeneratorExp))
+        ):
+            continue
+        group = call.args[0]
+        value = group.elt
+        if (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "lower"
+            and isinstance(value.func.value, ast.Name)
+            and any(
+                isinstance(g.target, ast.Name)
+                and g.target.id == value.func.value.id
+                and (g.target.id in {"c", "ch", "char", "character"} or g.ifs)
+                and not (
+                    isinstance(g.iter, ast.Call)
+                    and isinstance(g.iter.func, ast.Attribute)
+                    and g.iter.func.attr in {"split", "rsplit", "splitlines"}
+                )
+                for g in group.generators
+            )
+        ):
+            return True
+    return False
+
+
+def _recursive_path(arg, tree_prompt):
+    if isinstance(arg, ast.Subscript) and _shrinks_one(arg):
+        return True
+    if not tree_prompt:
+        return False
+    if isinstance(arg, ast.Attribute):
+        return arg.attr in {"left", "right", "next"}
+    return (
+        isinstance(arg, ast.Subscript)
+        and isinstance(arg.slice, ast.Constant)
+        and arg.slice.value in (0, 1, 2)
+    )
+
+
+_SMALL_LIMIT = r"(?:≤|<=|\bat most\b|\bup to\b|\bnot exceed\b|\bbetween \d+ and\b)\s*"
+_SMALL_COUNT = r"(?:[1-9]\d?|100)\b(?!\s*(?:\^|\*\*|,\d))"
+_SHORT_INPUT = re.compile(
+    rf"{_SMALL_LIMIT}{_SMALL_COUNT}\s+(?:nodes|elements|items|entries|characters|integers)\b"
+    rf"|\b(?:length|depth|len\([^)]{{1,40}}\))[^\n.;]{{0,50}}{_SMALL_LIMIT}{_SMALL_COUNT}"
+    rf"|\|\w+\|\s*{_SMALL_LIMIT}{_SMALL_COUNT}"
+)
+
+
 def _python_edges(prompt, tree, flags):
     """Generate contract-specific review leads, never execute or label the program."""
     if "refactor" in prompt and not re.search(r"(?m)^\s*(?:async )?def \w+\(", prompt):
         flags.add("python_missing_original")
+    if (
+        "lower" in prompt
+        and not re.search(r"\bascii\b|\benglish (?:letters|alphabet)\b|\ba-z\b", prompt)
+        and _lowered_characters(tree)
+    ):
+        flags.add("python_character_lower")
+    tree_prompt = bool(re.search(r"\b(?:tree|nested list|linked list)\b", prompt))
+    if (tree_prompt or "list" in prompt or "recurs" in prompt) and not _SHORT_INPUT.search(prompt):
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == fn.name
+                and any(_recursive_path(arg, tree_prompt) for arg in call.args)
+                for call in ast.walk(fn)
+            ):
+                flags.add("python_recursion_depth")
+                break
     if not any(
         word in prompt
         for word in (

@@ -192,6 +192,24 @@ class AuditTest(unittest.TestCase):
     def test_contract_edge_probes_distinguish_alternative_implementations(self):
         cases = [
             (
+                "python_recursion_depth",
+                "Compute the height of a binary tree. Each node has two children.",
+                "def h(t): return 1 + max(h(t[1]), h(t[2])) if t else 0",
+                "def h(t): return height_iterative(t)",
+            ),
+            (
+                "python_recursion_depth",
+                "Total the entries of a list. Each value is at most 100.",
+                "def f(x): return x[0] + f(x[1:]) if x else 0",
+                "def f(x): return sum(x) if len(x)<2 else f(x[:len(x)//2])+f(x[len(x)//2:])",
+            ),
+            (
+                "python_character_lower",
+                "Keep letters and convert the resulting text to lowercase.",
+                "def f(s): return ''.join(c.lower() for c in s if c.isalpha())",
+                "def f(s): return ''.join(c for c in s if c.isalpha()).lower()",
+            ),
+            (
                 "python_recursion_bound",
                 "Recursively scan a sequence of length up to 2000.",
                 "def f(x): return f(x[1:]) if x else 0",
@@ -268,6 +286,25 @@ class AuditTest(unittest.TestCase):
             with self.subTest(flag):
                 self.assertIn(flag, found.get(f"1:{i * 2 + 1}", {}))
                 self.assertNotIn(flag, found.get(f"1:{i * 2 + 2}", {}))
+
+    def test_explicit_limits_and_whole_word_lowering(self):
+        cases = [
+            ("Recursively sum up to 100 entries.", "def f(x): return x[0]+f(x[1:]) if x else 0"),
+            ("List length between 1 and 100.", "def f(x): return x[0]+f(x[1:]) if x else 0"),
+            ("Recursively scan |s| ≤ 100.", "def f(s): return f(s[1:]) if s else 0"),
+            ("Tree with between 1 and 20 nodes.", "def f(t): return f(t[1]) if t else 0"),
+            ("Lowercase ASCII letters.", "def f(s): return ''.join(c.lower() for c in s)"),
+            ("Lowercase the words.", "def f(words): return ' '.join(w.lower() for w in words)"),
+            ("Lowercase the words.", "def f(s): return ' '.join(w.lower() for w in s.split() if w)"),
+        ]
+        self.write("train", [
+            {"prompt": prompt, "answer": f"```python\n{answer}\n```"}
+            for prompt, answer in cases
+        ])
+        self.scan()
+        for flags in self.findings().values():
+            self.assertNotIn("python_recursion_depth", flags)
+            self.assertNotIn("python_character_lower", flags)
 
     def test_derivations_and_diagrams_need_independent_evidence(self):
         problems = [

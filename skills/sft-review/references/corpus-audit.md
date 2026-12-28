@@ -272,18 +272,23 @@ counterexamples, and count the union of affected records before summing tokens.
   nested structures, and sample inputs that distinguish a function return from
   program output. Verify the exact transformed program against the
   specification. Record which rows had only syntax, examples, upstream tests or
-  genuinely independent checks. Inspect bounds on recursion and repeated work,
-  reuse of the same index, empty collections and strings, unreachable guards,
-  Unicode and whole-string validation including trailing newlines. Verify that
-  refactoring inputs exist in context. Establish the contract before grading
-  type restrictions, complexity claims or unspecified edge cases. Independently
-  solve each _prompt example_, including any explanation. Count how many stated
-  cases became assertions and check the parsed arguments. Python equality can
-  hide a wrong output type, a boolean in place of a number, or a dictionary with
-  the wrong insertion order. A solution and its supplied tests can agree even
-  when the example violates the stated input bounds or the specification.
-  Preserve these as defective demonstrations even when the program itself is
-  correct. Check high-rated, repeatably passing cases too.
+  genuinely independent checks. Check a long list or a one-sided tree for one
+  call frame per element, even if the user never mentioned recursion. A bound on
+  each value does not bound the number of elements. Verify that a counterexample
+  fits the stated input size and execution environment. For Unicode, compare
+  character-by-character lowercasing with lowercasing the filtered string as a
+  whole. Greek final sigma can distinguish them. Check repeated work, reuse of
+  the same index, empty collections and strings, unreachable guards and
+  whole-string validation including trailing newlines. Verify that refactoring
+  inputs exist in context. Establish the contract before grading type
+  restrictions, complexity claims or unspecified edge cases. Independently solve
+  each _prompt example_, including any explanation. Count how many stated cases
+  became assertions and check the parsed arguments. Python equality can hide a
+  wrong output type, a boolean in place of a number, or a dictionary with the
+  wrong insertion order. A solution and its supplied tests can agree even when
+  the example violates the stated input bounds or the specification. Preserve
+  these as defective demonstrations even when the program itself is correct.
+  Check high-rated, repeatably passing cases too.
 - **Math.** Solve the stated problem. Look for an appended replacement question,
   missing parameters silently supplied, incompatible integer counts and repeated
   rounding. Recompute exact equalities before inspecting the boxed result. Later
