@@ -246,9 +246,12 @@ intermediate scores. Compare probabilities, log probabilities and gradients
 against a high-precision reference on both a tiny counterexample and a frozen
 parent probe. Keep the original threshold and transforms. Separate input
 rounding from downstream error by evaluating the very same rounded transformed
-inputs in higher precision. Check every prediction path, including incremental
-decoding and checkpoint reloads, and run all baselines under matching
-arithmetic.
+inputs in higher precision. Save the actual perturbations or their hashes when
+comparing workers. The same seed can produce different rotation matrices if
+hosts use different implementations of QR decomposition. Check the original
+forward pass separately from the perturbed one. Check every prediction path,
+including incremental decoding and checkpoint reloads, and run all baselines
+under matching arithmetic.
 
 References include
 [CrossEntropyLoss reduction rules](https://docs.pytorch.org/docs/2.12/generated/torch.nn.CrossEntropyLoss.html),
