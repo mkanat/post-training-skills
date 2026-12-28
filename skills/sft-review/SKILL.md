@@ -131,7 +131,11 @@ shared code, fixtures or cached artifacts could spread a defect.
    role, segment, visibility and loss weight at boundaries. Check first answer,
    terminal, tool result, padding and truncation. Confirm exactly one shift by
    inspecting the loss consumer. Reconcile group overlap, rejected rows and
-   scheduled versus stepped exposure.
+   scheduled versus stepped exposure. For repeated passes, count distinct
+   supervision and total exposure separately. Trace the loader before and after
+   a pass boundary, including the first update after resume. Verify any
+   permutation at the intended unit, exclusion of unused tails and alignment of
+   loss masks, metadata and per-domain attribution.
 2. **Target to update.** Independently compute a tiny expected sum and
    denominator. Compare preclip gradients for one batch versus unequal
    microbatches and ranks, including a partial tail or zero local labels.
@@ -146,8 +150,12 @@ shared code, fixtures or cached artifacts could spread a defect.
    predictions. Trace actual operand dtypes, autocast, matmul and compiler
    settings through calibration and training. Disabling FP8 can leave BF16
    enabled. Invalidate calibration and compile caches when the execution policy
-   changes. On a fixed parent probe compare actual probability changes to a
-   higher-precision reference, including small differences lost to a large
+   changes. Trace activation checkpointing through the actual sequence-length
+   and compilation branches. Inspect saved tensors with the training shape and
+   measure peak memory during backward, graph capture and replay. A shape
+   estimate cannot establish device capacity. On a fixed parent probe compare
+   actual probability changes to a higher-precision reference, including
+   small differences lost to a large
    common term (§07). Check that the last trusted boundary has matching weights,
    progress and probe evidence after a restart. Preserve each failed segment
    separately. For captured backward passes, run consecutive replays with
@@ -156,10 +164,17 @@ shared code, fixtures or cached artifacts could spread a defect.
    the next update too. A single clean replay can miss a stale buffer or a reset
    between microbatches. For a cost-limited run, rehearse launch and recovery
    against the complete remaining comparison. Test partial calibration, stale
-   attempts and cold control checkpoints (§16).
+   attempts and cold control checkpoints (§16). Rehearse each successive
+   reservation with real timeout, shutdown and verifier allowances. A total of
+   expected runtimes can fit even when the next job cannot start. Simulate loss
+   of the worker response after a durable save. Verify the checkpoint pair,
+   progress receipt and lineage before reuse, and reconcile spending separately.
 3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
    IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
-   Compare parent and candidate by stable item ID under one protocol. Account
+   List the checkpoints required for each panel and follow each through
+   dispatch, scoring, storage and selection. A training parent, retention
+   reference and current incumbent can be three different models. Compare
+   candidate and incumbent by stable item ID under one protocol. Account
    for missing, duplicate, empty, malformed and failed cases. Test graders with
    both a valid alternative and a plausible wrong answer. Keep generated code
    inside approved isolation.

@@ -190,6 +190,13 @@ if there are no numeric rules. This example illustrates a project's limits.
   Preserve primary categories consistently and track any additional violations
   in evidence. Diagnose confirmed targeted failures separately, even when
   summary rates are within limits.
+- Freeze the denominator for each decision and test the exact boundary. For
+  example, deleting a reviewed error leaves its vote in the original random
+  sample. A separate worst-case estimate for the revised population may change
+  because the population shrank. Calculate both when required. Check a pure
+  deletion, a one-for-one substitution and an addition just beyond each limit
+  against the actual admission code. Preserve the original draw and record
+  which check governs the decision before reviewing the outcomes.
 - The report binds the plan and puts the additional refs in `supplemental`.
   Their decisions live in the same random ledger. The separate targeted queue
   includes **every** prior-failure match and test-work lead outside that draw,
