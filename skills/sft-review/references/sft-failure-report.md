@@ -360,6 +360,24 @@ See
 Compare raw outputs before changing a parser. For example, a turn-end ID inside
 an unfinished structured block may yield a raw stop but no valid visible answer.
 
+### Testing a faster decoder
+
+Hold the batch shape fixed and compare next-token distributions at the same
+prefixes. Force changing tokens and positions through warmup and several real
+replays. Check the first replay advances the cache exactly once. Include a
+document reset, rows stopping at different times, a partial batch and a fresh
+batch after the first finishes. For seeded sampling compare the returned IDs,
+log probabilities and stops with the same random streams. Record how many steps
+actually used the optimized path. A short test can finish during warmup.
+
+Separately vary batch size and prompt length. Report numerical drift and changed
+choices against a full-prefix reference. Measure peak memory with a long prompt
+as well as a long generation. A short prompt with the same cache capacity can
+miss temporary memory needed during prefill. Time prompt processing,
+compilation, sampling, result transfer and verification when pricing the
+comparison. Preserve the original receipts and bind new timings and any cached
+outputs to the revised execution settings.
+
 ## 13 Scorers and verifiers
 
 | ID  | Failure and how it misleads                                                                                                                                                                   | Check and repair                                                                                                                                                                                                                                                                                                     |

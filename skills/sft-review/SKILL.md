@@ -154,30 +154,33 @@ shared code, fixtures or cached artifacts could spread a defect.
    and compilation branches. Inspect saved tensors with the training shape and
    measure peak memory during backward, graph capture and replay. A shape
    estimate cannot establish device capacity. On a fixed parent probe compare
-   actual probability changes to a higher-precision reference, including
-   small differences lost to a large
-   common term (§07). Check that the last trusted boundary has matching weights,
-   progress and probe evidence after a restart. Preserve each failed segment
-   separately. For captured backward passes, run consecutive replays with
-   different action masks. Compare both outputs and the accumulated gradients
-   with direct calls. Check where the gradient buffers are cleared and verify
-   the next update too. A single clean replay can miss a stale buffer or a reset
-   between microbatches. For a cost-limited run, rehearse launch and recovery
-   against the complete remaining comparison. Test partial calibration, stale
-   attempts and cold control checkpoints (§16). Rehearse each successive
-   reservation with real timeout, shutdown and verifier allowances. A total of
-   expected runtimes can fit even when the next job cannot start. Simulate loss
-   of the worker response after a durable save. Verify the checkpoint pair,
-   progress receipt and lineage before reuse, and reconcile spending separately.
+   actual probability changes to a higher-precision reference, including small
+   differences lost to a large common term (§07). Check that the last trusted
+   boundary has matching weights, progress and probe evidence after a restart.
+   Preserve each failed segment separately. For captured backward passes, run
+   consecutive replays with different action masks. Compare both outputs and the
+   accumulated gradients with direct calls. Check where the gradient buffers are
+   cleared and verify the next update too. A single clean replay can miss a
+   stale buffer or a reset between microbatches. For a cost-limited run,
+   rehearse launch and recovery against the complete remaining comparison. Test
+   partial calibration, stale attempts and cold control checkpoints (§16).
+   Rehearse each successive reservation with real timeout, shutdown and verifier
+   allowances. A total of expected runtimes can fit even when the next job
+   cannot start. Simulate loss of the worker response after a durable save.
+   Verify the checkpoint pair, progress receipt and lineage before reuse, and
+   reconcile spending separately.
 3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
    IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
    List the checkpoints required for each panel and follow each through
    dispatch, scoring, storage and selection. A training parent, retention
    reference and current incumbent can be three different models. Compare
-   candidate and incumbent by stable item ID under one protocol. Account
-   for missing, duplicate, empty, malformed and failed cases. Test graders with
-   both a valid alternative and a plausible wrong answer. Keep generated code
-   inside approved isolation.
+   candidate and incumbent by stable item ID under one protocol. Account for
+   missing, duplicate, empty, malformed and failed cases. Test graders with both
+   a valid alternative and a plausible wrong answer. Keep generated code inside
+   approved isolation. When changing decoding for speed, compare direct and
+   optimized runs over several steps, including a partial batch, early stops and
+   seeded sampling. Verify the optimized path actually ran. Recheck time and
+   memory with the full evaluation workload (§12).
 4. **Test to contract.** Review tests as potential sources of error. Check
    independent expected values, real path coverage, skipped cases, stale
    snapshots and permissive mocks. Use §15 for differential tests and its
