@@ -156,6 +156,34 @@ and 2 for invalid receipts. Investigate membership changes even at equal counts.
 Measure their effect on ordering and the training cutoff. Without per-case
 evidence leave the cause unresolved.
 
+## Compare a proposed corpus with the incumbent
+
+When the decision is whether to fund a replacement run, compare both actual
+training populations under the same rubric. Old audit rates can differ simply
+because reviewers, task definitions or sampling weights changed. A small blind
+comparison can inform a private experiment even when it cannot establish a
+release threshold.
+
+- Recover the examples and repeat counts that reached the incumbent's optimizer.
+  Use the proposed schedule for the replacement. Distinguish new supervision
+  from repeated exposure. If a schedule is unavailable, state which proxy was
+  used and which comparisons it rules out.
+- For an assistant-token objective, draw random scored positions and review
+  their entire demonstrations. A separate uniform row draw describes the chance
+  of encountering a bad example. Mix equal numbers from both populations within
+  each reader's queue, shuffle and hide the origin. Keep a private key. Treat a
+  shared example consistently and preserve its multiplicity in each estimate.
+  Keep calibration controls and targeted checks out of both denominators.
+- Compare the original rates before deleting flagged examples. Report uncertain
+  judgments and examine whether changes come from better examples within a
+  domain or from shifting the mixture. Record lost coverage, such as a removed
+  language or task. Verify the final schedule against the reviewed population,
+  including any refills after deletions.
+- Make the training decision separately from the checkpoint decision. Compare
+  the resulting model with the incumbent on a frozen matched evaluation,
+  including retention. Better demonstration quality alone cannot predict a
+  score gain.
+
 ## Freeze the review plan
 
 Before looking at answers, choose a fresh seed, rubric, thresholds, independent
