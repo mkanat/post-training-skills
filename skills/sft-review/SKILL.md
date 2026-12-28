@@ -168,7 +168,10 @@ shared code, fixtures or cached artifacts could spread a defect.
    allowances. A total of expected runtimes can fit even when the next job
    cannot start. Simulate loss of the worker response after a durable save.
    Verify the checkpoint pair, progress receipt and lineage before reuse, and
-   reconcile spending separately.
+   reconcile spending separately. Also interrupt between saves. Check for
+   automatic worker replacement, including when application retries are off.
+   Verify the new worker starts at the committed cursor. Charge both attempts
+   and count replayed updates once in the final trajectory (§16).
 3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
    IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
    List the checkpoints required for each panel and follow each through

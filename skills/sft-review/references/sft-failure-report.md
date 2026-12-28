@@ -548,6 +548,19 @@ Promote before summing.
   response after dispatch, a duplicate request and a stale ledger. Preserve
   outstanding exposure until execution and teardown are reconciled. Verify both
   phase and campaign limits before submitting another request.
+- Interrupt after several updates beyond a durable checkpoint. Simulate a
+  provider restarting the same request while the original worker exits. Verify
+  exclusive ownership of the checkpoint and a fresh attempt identity for any
+  continuation. Keep the discarded tail and compare the replayed record IDs,
+  masks, learning rates, losses and gradients with it. Report paid work and
+  progress in the final checkpoint separately.
+- Rehearse the cost decision on that interruption. A controller that charges the
+  full timeout after a lost response may block an otherwise affordable resume.
+  Before launch, identify the provider evidence needed to reconcile a pending
+  reservation. Match the request, worker lifetimes, possible overlap, teardown
+  and itemized charges. Preserve the original reservation and evidence for any
+  adjustment. A partial bill or the last log timestamp alone cannot release a
+  reservation. Check the full remaining plan against every cap.
 - Test peak memory during parity checks themselves. A captured graph may retain
   an entire private activation pool while the direct backward allocates a second
   one. Compute the direct references first when feasible. Include the cost of
