@@ -169,8 +169,14 @@ shared code, fixtures or cached artifacts could spread a defect.
    to end, plus cost per million supervised tokens. Explain large gaps even if
    the new estimate fits the budget. Check microbatch size, scored positions at
    the output layer, kernel selection and repeated startup or checkpoint costs.
-   Pilot a continuation from its real optimizer state. Separate a deliberate
-   precision change from exact same-runtime replay.
+   Pilot a continuation from its real optimizer state. Expect rounding
+   differences across precisions. To isolate a surprising discrepancy, replay
+   the same batch with identical weights, moments, RNG and precision after
+   warmup. Account for expected nondeterminism. Compare gradients as well as
+   losses. If a fused operation varies on identical inputs, try small integer
+   operands with exactly representable intermediate sums and a direct reference
+   at the failing shape. This can expose a faulty reduction even when forward
+   scores agree.
 
    For a cost-limited run, rehearse launch and recovery against the complete
    remaining comparison. Test partial calibration, stale attempts and cold
