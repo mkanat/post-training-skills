@@ -161,17 +161,29 @@ shared code, fixtures or cached artifacts could spread a defect.
    consecutive replays with different action masks. Compare both outputs and the
    accumulated gradients with direct calls. Check where the gradient buffers are
    cleared and verify the next update too. A single clean replay can miss a
-   stale buffer or a reset between microbatches. For a cost-limited run,
-   rehearse launch and recovery against the complete remaining comparison. Test
-   partial calibration, stale attempts and cold control checkpoints (§16).
-   Rehearse each successive reservation with real timeout, shutdown and verifier
-   allowances. A total of expected runtimes can fit even when the next job
-   cannot start. Simulate loss of the worker response after a durable save.
-   Verify the checkpoint pair, progress receipt and lineage before reuse, and
-   reconcile spending separately. Also interrupt between saves. Check for
-   automatic worker replacement, including when application retries are off.
-   Verify the new worker starts at the committed cursor. Charge both attempts
-   and count replayed updates once in the final trajectory (§16).
+   stale buffer or a reset between microbatches.
+
+   Before scaling, compare a capped pilot with the last successful run on
+   comparable hardware. Recover the actual launch settings and bills. Report
+   packed positions and supervised tokens per device-second, both warm and end
+   to end, plus cost per million supervised tokens. Explain large gaps even if
+   the new estimate fits the budget. Check microbatch size, scored positions at
+   the output layer, kernel selection and repeated startup or checkpoint costs.
+   Pilot a continuation from its real optimizer state. Separate a deliberate
+   precision change from exact same-runtime replay.
+
+   For a cost-limited run, rehearse launch and recovery against the complete
+   remaining comparison. Test partial calibration, stale attempts and cold
+   control checkpoints (§16). Rehearse each successive reservation with real
+   timeout, shutdown and verifier allowances. A total of expected runtimes can
+   fit even when the next job cannot start. Simulate loss of the worker response
+   after a durable save. Verify the checkpoint pair, progress receipt and
+   lineage before reuse, and reconcile spending separately. Also interrupt
+   between saves. Check for automatic worker replacement, including when
+   application retries are off. Verify the new worker starts at the committed
+   cursor. Charge both attempts and count replayed updates once in the final
+   trajectory (§16).
+
 3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
    IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
    List the checkpoints required for each panel and follow each through
