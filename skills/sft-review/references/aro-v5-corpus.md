@@ -1,4 +1,10 @@
-# Audit a packed ARO v5 corpus
+# Worked example of auditing a packed ARO v5 corpus
+
+Use this as an example of adapting the portable review to binary training data.
+For another project, substitute its manifest, tokenizer, reader, masks and
+held-out splits. Reuse the checks for complete ordered coverage, label
+boundaries, independent oracles and repairs on a frozen audit. The lengths,
+directory names, task families and selection rules below belong to this example.
 
 Use [audit_aro_v5.py](../scripts/audit_aro_v5.py) for a published, single-bucket
 ARO SFT build using the v5 wire format at length 2048, including the v6 and v7

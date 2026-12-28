@@ -103,13 +103,37 @@ def admissions(path):
             or (accepted and not verdict)
         ):
             unresolved.add(rid)
-        records[rid] = (program, suite, sorted(reasons.items()), verdict, accepted)
+        records[rid] = (program, suite, sorted(seeds), sorted(reasons.items()), verdict, accepted)
     if not records:
         raise ValueError("expected nonempty pilot receipts")
     return records, unresolved
 
 
-def compare_admissions(first, second):
+def expected_roster(path):
+    """Bind both pilots to a separately frozen manifest of transformed inputs."""
+    expected = {}
+    for n, raw in enumerate(audit_corpus.lines(path), 1):
+        item = sft_checks.parse(raw)
+        rid, seeds = item["row_id"], item["seeds"]
+        program, suite = item["program_sha256"], item["tests_sha256"]
+        if (
+            not isinstance(rid, str)
+            or not rid.strip()
+            or rid in expected
+            or not isinstance(seeds, list)
+            or not seeds
+            or not all(type(s) is int for s in seeds)
+            or len(set(seeds)) != len(seeds)
+            or not all(re.fullmatch(r"[a-f0-9]{64}", h) for h in (program, suite))
+        ):
+            raise ValueError(f"invalid or repeated expected input at line {n}")
+        expected[rid] = (program, suite, sorted(seeds))
+    if not expected:
+        raise ValueError("expected a nonempty dispatch roster")
+    return expected
+
+
+def compare_admissions(first, second, roster=None):
     if first.samefile(second):
         raise ValueError("supply receipts from independent runs")
     left, bad_left = admissions(first)
@@ -117,7 +141,23 @@ def compare_admissions(first, second):
     ids = left.keys() | right.keys()
     changed = sorted(k for k in ids if left.get(k) != right.get(k))
     unresolved = sorted(bad_left | bad_right)
+    coverage = {}
+    if roster is not None:
+        if roster.samefile(first) or roster.samefile(second):
+            raise ValueError("supply the independent pre-dispatch roster")
+        expected = expected_roster(roster)
+        mismatch = sorted(
+            k for k in ids | expected.keys()
+            if k not in expected or any(side.get(k, ())[:3] != expected[k] for side in (left, right))
+        )
+        coverage = {
+            "expected_rows": len(expected),
+            "roster_sha256": project_inputs.sha(roster),
+            "roster_mismatch": len(mismatch),
+            "roster_mismatch_examples": mismatch[:10],
+        }
     return {
+        **coverage,
         "rows": len(ids),
         "changed": len(changed),
         "unresolved": len(unresolved),
@@ -134,13 +174,19 @@ def main():
     cli.add_argument(
         "--admissions", action="store_true", help="compare two uncached JSONL verification pilots"
     )
+    cli.add_argument("--expected-roster", type=Path, help="frozen JSONL input list for --admissions")
     args = cli.parse_args()
+    if args.expected_roster and not args.admissions:
+        cli.error("--expected-roster requires --admissions")
     try:
-        result = (compare_admissions if args.admissions else compare)(args.first, args.second)
+        if args.admissions:
+            result = compare_admissions(args.first, args.second, args.expected_roster)
+        else:
+            result = compare(args.first, args.second)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         cli.error(str(exc))
     print(json.dumps(result, sort_keys=True))
-    return int(bool(result["changed"] or result.get("unresolved")))
+    return int(bool(result["changed"] or result.get("unresolved") or result.get("roster_mismatch")))
 
 
 if __name__ == "__main__":

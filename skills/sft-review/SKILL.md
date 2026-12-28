@@ -90,6 +90,15 @@ intermediate result. With code alone, continue through the code and fixture
 checks. Ask for a missing artifact or decision only if it cannot be resolved
 from authorized sources. Explain the specific gap in the project's own terms.
 
+- Match each material requirement to evidence in the target. Before accepting an
+  example, try a specific way it could fail. Record a checkable witness and
+  allow valid alternatives. For individual judgments use the
+  [individual check](references/reviewer-reliability.md#individual-check).
+- When screening at scale or reusing approvals, follow the
+  [reviewer reliability workflow](references/reviewer-reliability.md). Calibrate
+  on prior misses and clean controls, independently check accepted rows, and
+  trace new failures back to the screening cohort or generator. Repeated misses
+  require a change in method before another large review.
 - Identify the population actually audited. Reconcile the roster, split,
   transformed targets and supervised exposure with the build and run. A manifest
   or reconstructed fixture alone cannot establish target quality.
@@ -127,8 +136,26 @@ shared code, fixtures or cached artifacts could spread a defect.
    microbatches and ranks, including a partial tail or zero local labels.
    Determine whether the reducer sums or averages and what the framework already
    scales. Check active optimizer parameters, LR used, finite gradients, actual
-   delta and skip behavior. Where relevant compare uninterrupted versus resumed
-   updates and exported versus in-memory predictions.
+   delta and skip behavior. Check weights, moments and counters **after** the
+   last step, including a synthetic nonfinite injected by the optimizer.
+   Exercise deadlines immediately before a step, during a step and between the
+   last save check and the next batch request. A resumable stop must agree with
+   its durable cursor, token counts, RNG state and orchestrator. Compare the
+   next update to an uninterrupted run and exported predictions to in-memory
+   predictions. Trace actual operand dtypes, autocast, matmul and compiler
+   settings through calibration and training. Disabling FP8 can leave BF16
+   enabled. Invalidate calibration and compile caches when the execution policy
+   changes. On a fixed parent probe compare actual probability changes to a
+   higher-precision reference, including small differences lost to a large
+   common term (§07). Check that the last trusted boundary has matching weights,
+   progress and probe evidence after a restart. Preserve each failed segment
+   separately. For captured backward passes, run consecutive replays with
+   different action masks. Compare both outputs and the accumulated gradients
+   with direct calls. Check where the gradient buffers are cleared and verify
+   the next update too. A single clean replay can miss a stale buffer or a reset
+   between microbatches. For a cost-limited run, rehearse launch and recovery
+   against the complete remaining comparison. Test partial calibration, stale
+   attempts and cold control checkpoints (§16).
 3. **Request to verdict.** Replay a held-out item from prompt alone. Inspect raw
    IDs, stop cause, visible parse, semantic verdict, aggregation and selection.
    Compare parent and candidate by stable item ID under one protocol. Account

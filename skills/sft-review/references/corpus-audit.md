@@ -24,6 +24,17 @@ steps for custom readers, external reference checks and investigations.
   split rules, filters, templates, tokenizer and run schedule. Keep an ordered
   input inventory with expected counts and digests from a trusted source. If
   only a subset is available, name the subset and quantify the gap.
+- Preserve expensive review decisions independently of disposable build and
+  judge caches. Retain a private ledger of source shard and offset, original
+  ballots, final rulings, exclusion reasons, reserved families, output slots,
+  amendments, transformation choices and generator draws. Pin the code and
+  tokenizer. Where permitted, version a compact reconstruction with the project.
+  Avoid putting source conversations or reviewer notes into Git. Rehearse a
+  clean restore using only that revision and the named upstream artifacts.
+  Compare ordered bytes and the actual token and mask digests. A hash can detect
+  drift but cannot recover lost selections. State which external bytes must
+  still be available and keep audit holds separate from the population
+  originally examined.
 - Trace raw → accepted → packed → scheduled → stepped. Reconcile counts by
   source, allowing for drops, expansions, repeated epochs, skipped updates and
   partial tails. Audit rejected examples separately for selection bias. Never
@@ -86,6 +97,12 @@ of these is one supported record.
   separate supervised rationale as an assistant `reasoning` string where
   authorized. The scanner checks this separately from the visible answer. Keep
   access to non-public fields restricted.
+- Explain the review display before sending out blind batches. For instance, an
+  exported rationale followed by a JSON answer can look like two visible objects
+  even though only one is shown to the user. Compare the display to the reader's
+  real role boundaries and special tokens on a small fixture. Check the
+  rationale and final answer separately. If reviewers agree that a think block
+  is missing, verify the original tokens before changing content.
 - For tools, put declarations in a `tools` list on the record or a preceding
   system or developer message. Supply `name` and `parameters` directly or under
   `function`. Calls use the same name convention and an `arguments` object or
@@ -243,7 +260,11 @@ counterexamples, and count the union of affected records before summing tokens.
   available capability. Check for a complete task before counting words,
   sentences, bullet items, exact endings or phrases within each required
   paragraph. Compare adjacent turns for answers attributed to the speaker who
-  requested them. For generated examples, check the
+  requested them. For generated status updates and handoffs, look for the
+  evidence behind any reported completion, measurement, date or recommendation.
+  Distinguish explicit fictional practice from a request to report real events.
+  If a template invents a successful outcome, try supplying a fact record and
+  checking the rendered answer against it. For generated examples, check the
   [template combinations](prebuild.md#review-decide-and-verify).
 - **Programs.** Write down the required input interface and output channel.
   Exercise both with independent cases inside the verified boundary. Try
@@ -255,7 +276,14 @@ counterexamples, and count the union of affected records before summing tokens.
   reuse of the same index, empty collections and strings, unreachable guards,
   Unicode and whole-string validation including trailing newlines. Verify that
   refactoring inputs exist in context. Establish the contract before grading
-  type restrictions, complexity claims or unspecified edge cases.
+  type restrictions, complexity claims or unspecified edge cases. Independently
+  solve each _prompt example_, including any explanation. Count how many stated
+  cases became assertions and check the parsed arguments. Python equality can
+  hide a wrong output type, a boolean in place of a number, or a dictionary with
+  the wrong insertion order. A solution and its supplied tests can agree even
+  when the example violates the stated input bounds or the specification.
+  Preserve these as defective demonstrations even when the program itself is
+  correct. Check high-rated, repeatably passing cases too.
 - **Math.** Solve the stated problem. Look for an appended replacement question,
   missing parameters silently supplied, incompatible integer counts and repeated
   rounding. Recompute exact equalities before inspecting the boxed result. Later
@@ -353,6 +381,13 @@ can have both a failure and an unknown result. Use `any_fail` and
 
 ## Review a probability sample
 
+For each verdict use the
+[individual check](reviewer-reliability.md#individual-check). When the corpus
+has already passed a screen, follow the
+[earlier approvals](reviewer-reliability.md#follow-the-approvals) after the
+blind decisions. Preserve checks on accepted examples even when all original
+disagreements have been excluded.
+
 Freeze dimensions, sample size, seed and rubric before inspection. The scanner
 selects up to `--per-stratum` rows without replacement in each
 `source × domain × stratum` cell, including unflagged and machine-checked
@@ -374,7 +409,23 @@ or substitute easier cases.
 
 1. Calibrate on a separate set with known outcomes. Freeze examples of valid
    alternatives, material defects and ambiguous cases. Record reviewer, rubric
-   and reference revisions.
+   and reference revisions. For repeated or parallel work use the
+   [calibration procedure and optional tool](reviewer-reliability.md#qualify-the-procedure-before-scaling).
+   When delegating to model reviewers, respect the requested model, effort and
+   budget. Start with one small pilot. Check the actual worker and its requests
+   against the intended settings using runtime metadata when available.
+   Coordinators, child agents and resumed sessions can inherit different
+   defaults. Avoid scaling an unverified configuration. Record the model,
+   effort, review instructions and any changes alongside the decisions. Measure
+   both missed defects and clean examples withheld. Keep disputed and unresolved
+   controls separate, inspect recurring failures by task and check revised
+   instructions on untouched cases. An enriched challenge set measures reviewer
+   performance on those cases. Estimate corpus prevalence separately. Check for
+   shared misses even when reviewers agree. For example, a correct replacement
+   function cannot identify the cause of a bug in an absent implementation. A
+   summary can describe the right topic yet turn support for a proposal into a
+   personal commitment. Match each claim to the original actor, action, status
+   and scope, allowing omissions appropriate to the requested length.
 2. Work through **every** row in `sample.jsonl` before inspecting targeted
    cases. Reconstruct the task from available context alone, determine what
    would satisfy it, then inspect each supervised turn. Check correctness,
@@ -388,7 +439,9 @@ or substitute easier cases.
 4. Independently double-review a prespecified subset and material disputes.
    Measure disagreement before adjudication. Preserve original decisions,
    resolve against evidence and submit one final decision per row. Keep
-   unresolved cases uncertain.
+   unresolved cases uncertain. Also check agreements that control a decision or
+   recur across similar examples. Keep the ruling used for estimation separate
+   from a conservative exclusion in the next build.
 5. Investigate `targeted.jsonl` separately. It draws up to `--examples`
    additional rows per issue outside the sample. A planned scan also queues all
    previous failure matches and oversized, clock-related or unparsed test work.
@@ -396,6 +449,22 @@ or substitute easier cases.
    faulty transformation. Expand reproducible checks across the population.
 
 ### Work in batches
+
+Check that every assigned example reached its reviewer in full. A complete
+verdict file can hide clipped tool output, a missing turn, an omitted variant or
+an abbreviated document. Where the interface records what it displayed, match
+each item and its full text to that record. Use small batches and display long
+cases individually. Retain the original ballot, request a fresh blind read of
+any gap and reconcile it before counting coverage. Keep any earlier concern on
+hold until resolved. A display receipt alone cannot establish that the reviewer
+understood the example.
+
+For a parallel review, preserve the mapping from each private batch position to
+the original audit identity, row and content digest. Verify that the combined
+coverage has no gaps, repeats or substitutions. Recheck the mapping after a
+restart. Preserve independent ballots separately. Keep eligibility screening,
+targeted follow-ups and probability samples distinct when reporting defect
+rates.
 
 Use [review_cases.py](../scripts/review_cases.py) for longer audits. The
 following commands create new files. The reviewer fills the verdict, evidence

@@ -308,7 +308,7 @@ class ProjectAuditTest(unittest.TestCase):
                 "accepted": reason == "pass",
             }
 
-        def run(left, right, status):
+        def run(left, right, status, *extra):
             first.write_bytes(b"".join(map(line, left)))
             second.write_bytes(b"".join(map(line, right)))
             proc = subprocess.run(
@@ -319,6 +319,7 @@ class ProjectAuditTest(unittest.TestCase):
                     "-E",
                     compare_runs,
                     "--admissions",
+                    *extra,
                     first,
                     second,
                 ],
@@ -332,6 +333,18 @@ class ProjectAuditTest(unittest.TestCase):
 
         a, b = receipt("a", "pass"), receipt("b", "test_fail")
         self.assertEqual(run([a, b], [b, a], 0)["rows"], 2)
+        roster = self.tmp / "roster"
+        roster.write_bytes(line(a) + line(b))
+        expect = ("--expected-roster", roster)
+        self.assertEqual(run([a, b], [b, a], 0, *expect)["roster_mismatch"], 0)
+        self.assertEqual(run([a], [a], 1, *expect)["roster_mismatch_examples"], ["b"])
+        wrong = [dict(a, tests_sha256="a" * 64), b]
+        result = run(wrong, wrong, 1, *expect)
+        self.assertEqual((result["changed"], result["roster_mismatch"]), (0, 1))
+        roster.write_bytes(line(a) + line(a))
+        run([a], [a], 2, *expect)
+        roster.write_bytes(line(dict(a, seeds=[6, 6])))
+        run([a], [a], 2, *expect)
         # Totals are identical but different rows passed.
         result = run([a, b], [receipt("b", "pass"), receipt("a", "test_fail")], 1)
         self.assertEqual(result["changed"], 2)

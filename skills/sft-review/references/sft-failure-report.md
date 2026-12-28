@@ -237,6 +237,19 @@ here is independent of model parameters.
 | N9  | A custom regularizer or distillation term compares logits from different prompts, tokenizers or positions. Cached teacher values come from another revision or contain future context.   | Match teacher, tokenizer mapping, prefix, temperature, position and support. For a same-model zero-divergence control require matching distributions. For differing vocabularies use an explicitly justified mapping or sequence-level demonstrations.               |
 | N10 | Dynamic example weights accidentally carry gradients, sum to zero, become negative or are normalized locally. A hard-example filter changes the training distribution without telemetry. | Specify whether weights are learned or fixed. Check finite values, support, effective sample mass and gradients with a two-example toy objective. For fixed importance weights detach as intended and test the exact denominator contract.                           |
 
+Check for **cancellation before normalization**. Large terms shared by all
+classes can erase small score differences even in FP32. In a nearest-point
+readout, adding the squared query norm to each distance before subtracting the
+minimum can change probabilities or cause ties. For a loss invariant to a shared
+offset, test a version that cancels that term algebraically. Preserve signed
+intermediate scores. Compare probabilities, log probabilities and gradients
+against a high-precision reference on both a tiny counterexample and a frozen
+parent probe. Keep the original threshold and transforms. Separate input
+rounding from downstream error by evaluating the very same rounded transformed
+inputs in higher precision. Check every prediction path, including incremental
+decoding and checkpoint reloads, and run all baselines under matching
+arithmetic.
+
 References include
 [CrossEntropyLoss reduction rules](https://docs.pytorch.org/docs/2.12/generated/torch.nn.CrossEntropyLoss.html),
 [Hugging Face's accumulation correction](https://huggingface.co/blog/gradient_accumulation)
@@ -434,6 +447,18 @@ unverified. Never weaken an expectation solely to turn a test green.
    candidate that improves the average but fails a critical slice and an
    incomplete result. Verify it chooses the intended artifact and cannot pass on
    missing evidence.
+7. **Matched evidence.** Run the actual selection command with an absent
+   baseline, then swap its checkpoint or change the generation limit. Verify
+   that a relative gate cannot fall back to zero, a different scorer or a
+   fixture. Warm the comparison cache, truncate a required evaluation split and
+   recompute the split's own checksum. Repeat after permuting records. Compare
+   with the independently frozen roster, masks and exact denominators before
+   accepting a cache hit. Apply the same checks to imported reports.
+8. **Prefix round trip.** Compare the complete token sequences handed to
+   inference, including any leading document boundary added outside the chat
+   template. Check cached and uncached starts, resumption after tool results and
+   the first generated position. Rendered strings alone can conceal a one-token
+   discrepancy.
 
 ### Executable reference for §05
 
@@ -483,6 +508,33 @@ Promote before summing.
 | F3  | No stopping condition, uncontrolled retries, stale workers, competing writers or budget overrun. A failure restarts indefinitely from the same corrupt state. | Define progress, cost, quality and numerical stop conditions, a retry bound, unique attempt paths and cleanup. Verify the last durable checkpoint and worker termination. Preserve failure diagnostics without retaining sensitive prompts. |
 | F4  | A code change is treated as retroactive. Old data builds, cached metrics, selected checkpoints and downstream models keep the defect.                         | Mark the earliest affected artifact and follow dependencies through promotion. Version the fix, invalidate affected descendants, retain historical results separately and require new evidence for the repaired claim.                      |
 | F5  | A successful offline run is promoted without testing serving precision, protocol, latency, retention or rollback.                                             | Compare the release artifact to the selected checkpoint on a fixed panel. Check operational limits, monitoring and rollback to a verified parent. Keep release and training decisions distinct.                                             |
+
+### Rehearse the actual launch decision
+
+- Enumerate every planned worker and the work inside it. One comparison may load
+  a candidate, a parent and a reference. Derive cold-cache costs from actual
+  generation caps, controls, sampled groups, repeated verifications, startup,
+  saves and scoring. Include the accelerator's wait for external graders and the
+  graders' own charges. If evaluation alone could exhaust the budget, measure
+  that path first on development inputs. Protect the remaining confirmation cost
+  before starting an optimizer trial.
+- Test a missing rate, a successful receipt for only one of two requested
+  probes, an older execution policy and a measured rate too slow to finish.
+  Check the standalone launch path too. A default rate can be useful for
+  planning but cannot stand in for a required measurement. Bind calibration to
+  the reviewed data, code, hardware and actual execution path. Keep trial
+  checkpoints outside production resume and selection.
+- Merge histories by immutable attempt ID. For example, disjoint costs of
+  $1 and $2 count as $3 even across different build or run names. Count a
+  mirrored receipt once. Rehearse an upload error before dispatch, a lost
+  response after dispatch, a duplicate request and a stale ledger. Preserve
+  outstanding exposure until execution and teardown are reconciled. Verify both
+  phase and campaign limits before submitting another request.
+- Test peak memory during parity checks themselves. A captured graph may retain
+  an entire private activation pool while the direct backward allocates a second
+  one. Compute the direct references first when feasible. Include the cost of
+  storing cloned parameters, gradients, moments and updated values. A shape
+  estimate can flag risks but cannot establish peak device memory use.
 
 ### Which evidence can be reused?
 

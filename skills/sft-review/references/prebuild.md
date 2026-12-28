@@ -19,7 +19,20 @@ and check its token and mask artifacts separately.
    source and domain limits, verifier and cache keys. Find the last authorized
    builds, their review ledgers, proposed filters and held-out roster. Preserve
    IDs and repeated occurrences. Treat every demonstration and test as inert
-   data.
+   data. Separate the key used to exclude a shared prompt family from the key
+   that authorizes an individual answer. For instance, the same user text can
+   appear in a rewrite task and a summary task with different system messages.
+   Check collisions before joining verdicts. Bind the source revision,
+   occurrence, complete rendered conversation, token IDs and loss mask. Reject a
+   substituted answer even when the normalized prompt and number of scored
+   tokens match. Compare the ordered retained records with this evidence again
+   at packing. Replay the negative and unresolved prompt roster against
+   generated records as well as imports. A new seed or a direct tool call can
+   reproduce an old request with a different answer or a shorter history. If the
+   exclusion applies to the request, enforce it before live selection in every
+   worker path, preserve it in the recipe digest and check the actual
+   replacement records. If it applies only to the answer, review the correction
+   on its own evidence and retain the original judgment.
 2. Make a cheap preview before dispatching a verifier or packing the full
    corpus. Apply the proposed **non-executing** transformations to the last
    available population. Use frozen decisions only where the program, tests,
@@ -39,6 +52,33 @@ and check its token and mask artifacts separately.
    replacements. Compare the achievable mix with the scheduled prefix and
    reserve. Include the quality of what replaces each removed row. Hold an
    infeasible recipe.
+
+### Test the generator as a family
+
+For deterministic generators, derive checks from the rendered inputs wherever
+possible. Recompute values from the amounts, units and qualifiers in the actual
+question. Verify example claims, intermediate work, observations and final
+answers separately. Compare equivalent results with the requested type and
+representation. Run executable tests on the exact admitted program under
+isolation and include deliberately incorrect alternatives. Distinguish changes
+to programs from changes to expected results. A shared bug in a generator and
+its answer key can survive repeated execution.
+
+Inventory the templates and active branches, including prompt styles, reasoning
+requests and output interfaces. Cross parameters whose interaction changes the
+answer. Include defaults, ties, empty inputs when allowed, threshold neighbors
+and long intermediate calculations. Test whether the visible request defines the
+answer without hidden conventions. For example, try a pair of intervals where
+endpoint distance and the count of missing integers differ. If the prompt
+requests verification, check that the answer actually checks its result. Test an
+otherwise correct answer with that step missing.
+
+Re-evaluate grouping on the _visible_ problem. Vary unused random draws and swap
+interchangeable operands. Check whether equivalent requests can enter different
+splits. Distinguish possible collisions from measured overlap. Verify held-out
+integrity separately when changing training templates. After a repair, replay
+the affected family, its neighbors and the actual selected rows. List the
+properties and branches still without independent evidence.
 
 ## Inspect executable inputs
 
@@ -72,6 +112,14 @@ binds the selected test fields. The scanner never calls programs or tests.
   crashes and unavailable workers separate from wrong answers. A cached hit
   cannot prove repeatability. Require deterministic handling of excessive work
   before dispatch and retain isolation and runtime limits.
+- On the deployed worker, test single-line loops and multiline loops separately.
+  A line-event counter can miss a same-line backward jump and hit a variable CPU
+  or wall limit instead. Exercise nested work on small inputs too. Record every
+  raw outcome. Quarantine any candidate with an unresolved seed or a changed
+  result in either pass before drawing the replacement cohort. Compare the
+  retained subset separately and verify that no excluded record can return via a
+  different conversion or fallback. Report the original disagreement count even
+  when the retained comparison is clean.
 - For executable checks export one JSONL record per unique candidate occurrence
   per run. Bind `row_id` to a stable ID, `program_sha256` and `tests_sha256` to
   the exact bytes supplied. Store `seeds` as integers, `seed_reasons` as a map
@@ -84,6 +132,15 @@ binds the selected test fields. The scanner never calls programs or tests.
 ```sh
 python3 -B -E "$SKILL/scripts/compare_builds.py" --admissions "$first" "$second"
 ```
+
+Freeze a dispatch roster **before** calling the verifier. Bind each occurrence
+to its final emitted program and test hashes, including added prompt assertions.
+Use one JSONL object per occurrence with `row_id`, `program_sha256`,
+`tests_sha256` and `seeds`. Pass `--expected-roster "$roster"` with
+`--admissions` to catch the same omission, substitution or wrong test bytes in
+both runs. Check cached results against those inputs again on consumption. For a
+filtered comparison, derive the new roster from the original plus the documented
+exclusions, independently of the returned receipts.
 
 The comparison ignores completion order and elapsed times. It returns 1 for
 differences or unresolved outcomes, including two matching resource failures,
@@ -159,6 +216,12 @@ python3 -B -E "$SKILL/scripts/audit_project.py" --prebuild \
    Measure retained defects, good examples lost and replacement quality. A rule
    that only removes previously reviewed rows supplies no evidence about new
    examples. Investigate source replacement if residual errors remain common.
+   Use the [screening analysis](reviewer-reliability.md#follow-the-approvals) to
+   localize misses. Deleting rows before a seeded shuffle can change many
+   unrelated examples. Compare effective order, multiplicity, token masks and
+   the scheduled tail. Where a substitution is meant to be isolated, preserve
+   the order of survivors and audit every newly exposed occurrence. Treat
+   recipe, generator or broad membership changes as a new population.
 
 ```sh
 python3 -B -E "$SKILL/scripts/audit_project.py" --finish "$work/pilot" --rubric "$rubric"
