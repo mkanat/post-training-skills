@@ -697,6 +697,31 @@ class AutomaticReviewTest(unittest.TestCase):
         )
         self.assertIn("without shared task labels", " ".join(cp["checks"]))
 
+    def test_ranking_gain_can_hide_flat_or_worse_generation(self):
+        self.write(
+            "roster.jsonl",
+            dict(id="q", group_id="q", panel="d", chosen_tokens=1, rejected_tokens=2),
+        )
+        self.write(
+            "parent.jsonl",
+            result("q", "old", chosen_logp_sum=-4, independent_passed=True),
+        )
+        self.write(
+            "candidate.jsonl",
+            result("q", "new", independent_passed=False, generated_text="Wrong answer"),
+        )
+        checks = " ".join(self.run_skill("--scope", "compare")["compare"]["checks"])
+        self.assertIn("generation success was unchanged under the recorded", checks)
+        self.assertIn("generation success declined under the independent", checks)
+
+        self.write(
+            "parent.jsonl",
+            result("q", "old", chosen_logp_sum=-4, passed=False, independent_passed=False),
+        )
+        self.write("candidate.jsonl", result("q", "new", independent_passed=True))
+        checks = " ".join(self.run_skill("--scope", "compare")["compare"]["checks"])
+        self.assertNotIn("A ranking gain alone", checks)
+
     def test_candidate_only_gap_survives_parent_coverage_and_closes_on_repair(self):
         self.write(
             "roster.jsonl",

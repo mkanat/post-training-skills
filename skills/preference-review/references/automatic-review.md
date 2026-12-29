@@ -1,8 +1,9 @@
-# Automatic preference review
+# Optional preference audit
 
-The user can simply invoke `$preference-review`. The following instructions are
-for the agent doing the review. Use the project's vocabulary when reporting
-results or asking for evidence.
+Use this workflow for an explicit audit or when a specific decision needs
+systematic evidence. Identify the relevant parent, task and run first. Choose
+the smallest applicable scope. A proposal may have no updates or candidate. Do
+not request artifacts that cannot exist yet.
 
 ## Run the checks
 
@@ -90,6 +91,13 @@ automatic match with evidence that a file was actually used.
   run and a weak grader can leave large uncertainty even with many prompts.
 
 ## Investigate the flags
+
+Start with the behavior the user wants. For a generation goal, check the
+paired change in correct answers with valid stops. A ranking gain with flat
+or worse task success warrants inspecting the changed cases. Compare recorded
+and independent grades separately. When generation was never measured, say
+that transfer remains unknown. A point estimate alone cannot establish the
+size or certainty of the effect.
 
 Open `compare/findings.jsonl` and the per-checkpoint `review_flags` in the
 comparison report. These are leads indexed by checkpoint role and one-based

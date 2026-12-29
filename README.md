@@ -35,16 +35,13 @@ candidate selection and verification before a full build.
 
 ### [`preference-review`](skills/preference-review/SKILL.md) · Preference training
 
-Check which answers the model learns to prefer and why. Covers DPO, SimPO,
-reward models and online preference learning. Can shuffling the dataset silently
-pair an answer with the wrong reference score?
-
-Run `$preference-review` in your project. The agent
-[finds and checks local data](skills/preference-review/references/automatic-review.md),
-reads your loader to adapt unfamiliar formats and asks only for missing
-evidence. It checks labels and logs, then
-[compares rankings with generated answers](skills/preference-review/references/quality-audit.md)
-on the same prompts.
+Start with the parent’s actual failures. Would the proposed preferences address
+them, and could the evaluation reward a model that still fails? Run
+`$preference-review` for a focused check of the strategy, implementation and
+evidence. Ask for a
+[full audit](skills/preference-review/references/automatic-review.md) to examine
+[pairs, updates and outcomes](skills/preference-review/references/quality-audit.md)
+systematically.
 
 [Read the preference training failure guide](skills/preference-review/references/preference-failure-report.md)
 

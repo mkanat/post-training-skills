@@ -481,10 +481,19 @@ def describe(report):
                     f"{labels[metric]} improved on {outcome['gains']} and regressed on {outcome['losses']} of {n} cases ({change:+.1f} percentage points).{tail}"
                 )
             changes = item["vs_parent"]["mean_change"]
-            if changes.get("win", 0) > 0 and changes.get("pass_and_stop", 0) < 0:
-                lines.append(
-                    "Ranking improved while passing with a valid stop declined. Inspect the affected cases before promotion."
-                )
+            if changes.get("win", 0) > 0:
+                for metric, grader in (
+                    ("pass_and_stop", "recorded"),
+                    ("independent_pass_and_stop", "independent"),
+                ):
+                    outcome = item["vs_parent"]["outcomes"].get(metric)
+                    if outcome and outcome["gains"] <= outcome["losses"]:
+                        trend = "declined" if outcome["gains"] < outcome["losses"] else "was unchanged"
+                        lines.append(
+                            f"{role} improved ranking while generation success {trend} "
+                            f"under the {grader} grader. A ranking gain alone cannot "
+                            "establish better generated answers."
+                        )
     if data.get("raw_win_requirement", {}).get("possible") is False:
         lines.append("The requested ranking gain is impossible on this roster.")
     return lines

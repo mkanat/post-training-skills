@@ -1,10 +1,8 @@
 # Audit preference quality across a run
 
-Begin with [automatic discovery and analysis](automatic-review.md). Use the
-details here to complete gaps, adapt the project reader or investigate one
-stage. Start before training when possible. A review after training can work
-backwards from a disputed result. Only for projects using ARO v5, see the
-[optional local adapter](aro-preferences.md).
+Use the relevant section after identifying the intended behavior and decision.
+For a full audit see [discovery and analysis](automatic-review.md). Treat
+unavailable future outcomes as unmeasured.
 
 ## 1. Inventory and ask in stages
 
