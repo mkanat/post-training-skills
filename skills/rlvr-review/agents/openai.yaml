@@ -1,6 +1,7 @@
 interface:
   display_name: "RLVR Review"
-  short_description: "Audit and repair LLM RLVR runs, verifiers and evals"
+  short_description: "Check RLVR rewards, learning signal and task success"
   default_prompt:
-    "Use $rlvr-review to audit and repair the RLVR pipeline, including its
-    verifiers, evaluation and regression tests."
+    "Use $rlvr-review to check whether this project's RLVR approach can improve
+    the intended behavior. Report the most important findings, evidence and
+    gaps."

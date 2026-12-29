@@ -47,9 +47,12 @@ systematically.
 
 ### [`rlvr-review`](skills/rlvr-review/SKILL.md) · Reinforcement learning with verifiable rewards
 
-Check the verifier, generated responses and policy updates for methods such as
-GRPO and PPO. Can an incorrect answer earn a reward? Do groups of responses
-provide a useful learning signal?
+Run `$rlvr-review` to check whether the model can learn from the rewards it
+receives. Could reward rise while users get worse answers? Does the pilot
+provide useful feedback on the tasks that matter? The agent checks the verifier,
+sampled answers, policy update and evidence of improvement. Ask for a
+[full audit](skills/rlvr-review/references/rlvr-failure-report.md#full-audit) to
+trace the pipeline in depth.
 
 [Read the RLVR failure guide](skills/rlvr-review/references/rlvr-failure-report.md)
 

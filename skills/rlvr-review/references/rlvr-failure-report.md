@@ -11,13 +11,10 @@ covers online and replayed RLVR, including multi-turn, tool and mixed reward
 settings. Upstream training enters through the starting policy and data lineage.
 Preference optimization is a separate review.
 
-No finite list can enumerate arbitrary program bugs or future reward exploits.
-The catalog organizes recurring mechanisms by where a run can first go wrong.
-**Start here** marks high-yield checks based on impact, ease of silent failure
-and diagnostic value. These are engineering priorities, not measured prevalence
-estimates. Research links support specific methods or observations.
-Counterexamples, probes and repair recommendations are engineering deductions.
-Verify them against the actual recipe, software revision and task contract.
+Use this guide selectively. Each section suggests probes for a particular
+failure. Choose one that distinguishes the leading explanations. The examples
+and thresholds illustrate particular contracts and carry no authority over the
+project. Research links support specific methods or observations.
 
 ## Navigation
 
@@ -51,13 +48,46 @@ Verify them against the actual recipe, software revision and task contract.
 - [18. Worked rollout audit](#18-worked-rollout-audit) — budget arithmetic,
   pilot checks and replay
 
+## Full audit
+
+For an explicit end-to-end audit, follow a real success and a failed or
+uninformative attempt across these boundaries. Keep their peers, IDs, policy
+versions and costs aligned. Use a trusted small fixture for a path missing from
+the records. Identify which conclusions depend on the fixture.
+
+- [Experiment and tasks](#2-experiment). Check the intended behavior, parent,
+  effective worker settings, independent splits, difficulty, exclusions and
+  actual budget. Distinguish a plan, a sampling pilot and a completed update.
+- [Grading and reward](#4-verifier). Challenge a high score independently.
+  Exercise correct, near-miss, malformed and unavailable cases through the live
+  code path in isolation. Verify status, reward, retries and inclusion.
+- [Collection and replay](#7-trajectories). Align prefixes, selected targets,
+  behavior scores, tool spans, termination and policy versions. Compare frozen
+  replay with the actual sampling transforms before attributing a difference to
+  learning.
+- [Estimator](#9-groups). Write down the actual loss, baseline, normalization,
+  clipping, reference and reuse. Recompute group statistics or returns and
+  bootstrap masks before slicing. Check signed gradients, unequal lengths and a
+  second update against independent expectations.
+- [Execution and operations](#13-execution). Compare full and unevenly
+  partitioned updates, including actual parameter changes. Probe empty,
+  zero-signal and nonfinite cases, collective decisions, skips, accounting,
+  interruption, resume and export where applicable.
+- [Evaluation](#15-evaluation). Rebuild a paired report from raw attempts.
+  Challenge a nominal win with unchanged user outcomes. Trace the checkpoint
+  decision, regressions and uncertainty.
+- [Tests](#16-tests) and [recovery](#17-recovery). Check the real caller,
+  independent oracle and what the test runner actually executes. Distinguish
+  local checks from accelerator, distributed and production coverage. Identify
+  the first affected artifact and any decisions that still depend on it.
+
 ## 1. Triage
 
-**Start here.** Save the resolved job definition, parent and output identities,
-a failed and a successful raw trajectory with exact sampled token scores, group
-peers, verdicts and update counters. Restrict access to private fixtures. Trace
-one example across all joins. An aggregate curve alone rarely identifies the
-cause.
+**Start here.** Identify the decision and the earliest point where the observed
+behavior diverged from the intended one. For run forensics preserve the resolved
+job, checkpoint identities, raw attempts, peers, token scores, verdicts and
+counters where available. Keep private data access-controlled. For a proposal
+use [experiment design](#2-experiment).
 
 | Symptom                                       | First check                                                                                       | How to separate causes                                                                                                                                   |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -82,27 +112,30 @@ bug.
 
 ## 2. Experiment
 
-**Start here.** Write the intended user-visible outcome, sampling budget, task
-population, accepted failures and selection rule before interpreting reward.
-Reproduce the parent on the same panel.
+**Start here.** State the intended user-visible outcome, sampling budget, task
+population, accepted failures and current selection rule. Find comparable parent
+results. If an earlier pilot used a different policy or task generator, identify
+what it can still establish. When adopting a published method, check the
+starting capabilities, reward range, group size, generation cost and when the
+reported gain appeared. Compare with the resources available here.
 [Tülu 3](https://arxiv.org/abs/2411.15124) situates RLVR in a staged pipeline.
 [Spurious Rewards](https://arxiv.org/abs/2506.10947) reports model-dependent
 improvements even under misleading feedback. A rising benchmark alone cannot
 validate the feedback path.
 
-| Mistake                                     | Probe and repair                                                                                                                                                                                                      |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Optimizing whatever is easiest to check     | List requirements the verifier ignores, including costs, side effects and instruction fidelity. Add independent tests or restrict the claim to what is measured.                                                      |
-| Treating every task as verifiable           | Obtain an external witness or oracle. Mark ambiguous tasks separately. A model's confidence, fluency or self-critique cannot certify correctness.                                                                     |
-| Comparing to a different parent             | Resolve checkpoint content, architecture, vocabulary, special IDs, adapters, merge status, context extension and prompt format. Check frozen logits and held-out generation before training.                          |
-| Loading partial weights silently            | Inspect missing and unexpected keys, tensor shapes, tied weights, active adapter and trainable parameter groups. Fail incompatible loads unless the migration is explicit and tested.                                 |
-| Running the wrong stage or recipe           | Trace config file through overrides, planner, serialized payload, worker defaults and constructed loss. Test a nondefault value end to end. Reject unknown modes, nonfinite coefficients and impossible combinations. |
-| Confusing units                             | Reconcile prompts × samples, generated actions, replay passes, optimizer updates and devices. Check local vs global batch, per-turn vs per-episode caps, time vs step schedules and whether pilot work counts.        |
-| Using a short pilot as a full-run guarantee | Include long prompts, each domain, rare tool branches, several updates and a restore. Project peak memory, queue latency and cost at the cap as well as at the mean.                                                  |
-| Starting below the reach of exploration     | Estimate parent solve rate, valid-format rate and mixed-group fraction by difficulty. Check easier tasks and a known working sampler. Adjust curriculum or starting point before tuning learning rate.                |
-| Confounding recipe changes                  | Hold data, seeds, total generation, scoring and evaluation constant where possible. Report both equal-compute and equal-update comparisons when filtering or sequence length changes.                                 |
-| Choosing success after seeing results       | Freeze primary metric, floors, uncertainty rule, compute ceiling and stopping criterion. Separate development decisions from final confirmation. Record failed runs and selection attempts.                           |
-| Assuming every upstream change is benign    | Check inherited memorization, reward-specific formatting, context capability, refusal behavior and domain regressions. Record upstream provenance and isolate RLVR's incremental effect.                              |
+| Mistake                                     | Probe and repair                                                                                                                                                                                                                                                     |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Optimizing whatever is easiest to check     | List requirements the verifier ignores, including costs, side effects and instruction fidelity. Add independent tests or restrict the claim to what is measured.                                                                                                     |
+| Treating every task as verifiable           | Obtain an external witness or oracle. Mark ambiguous tasks separately. A model's confidence, fluency or self-critique cannot certify correctness.                                                                                                                    |
+| Comparing to a different parent             | Resolve checkpoint content, architecture, vocabulary, special IDs, adapters, merge status, context extension and prompt format. Check frozen logits and held-out generation before training.                                                                         |
+| Loading partial weights silently            | Inspect missing and unexpected keys, tensor shapes, tied weights, active adapter and trainable parameter groups. Fail incompatible loads unless the migration is explicit and tested.                                                                                |
+| Running the wrong stage or recipe           | Trace config file through overrides, planner, serialized payload, worker defaults and constructed loss. Test a nondefault value end to end. Reject unknown modes, nonfinite coefficients and impossible combinations.                                                |
+| Confusing units                             | Reconcile prompts × samples, generated actions, replay passes, optimizer updates and devices. Check local vs global batch, per-turn vs per-episode caps, time vs step schedules and whether pilot work counts.                                                       |
+| Using a short pilot as a full-run guarantee | Identify the sampled tasks, missing strata, tail lengths, throughput and costs. A frozen pilot cannot validate updates or restore. Seek stronger evidence only for a risk that changes the decision.                                                                 |
+| Starting below the reach of exploration     | Check the verifier on a known success. Inspect parent outcomes, valid formats and usable feedback by difficulty. If successes are scarce, distinguish a hard task from an unlikely format, bad sampler or inadequate budget before recommending a curriculum change. |
+| Confounding recipe changes                  | Hold data, seeds, total generation, scoring and evaluation constant where possible. Report both equal-compute and equal-update comparisons when filtering or sequence length changes.                                                                                |
+| Choosing success after seeing results       | Find the original metric, protections, budget and stopping rule. Mark post hoc findings as exploratory. When asked to design a run, agree on the criteria before selection.                                                                                          |
+| Assuming every upstream change is benign    | Check inherited memorization, reward-specific formatting, context capability, refusal behavior and domain regressions. Record upstream provenance and isolate RLVR's incremental effect.                                                                             |
 
 ## 3. Tasks
 
@@ -422,6 +455,16 @@ trivial has average success .5 and no mixed groups. Correlated samples,
 continuous rewards and filtering require direct measurements. More samples per
 prompt also mean fewer distinct prompts under a fixed budget.
 
+**Which differences can teach the intended behavior?** Suppose four answers are
+all correct, but a formatting bonus produces scores `[1, 0.95, 0.95, 1]`. A
+centered estimator can reinforce the formatting. A loss that selects positives
+at exactly one and negatives at exactly zero has no negative example here. Both
+runs could report the same fraction of groups with varying raw scores. For a
+correctness goal, count groups with different task outcomes, then check which
+distinctions the actual loss keeps. If the format itself is the intended
+behavior, evaluate it directly. For a critic or process reward, inspect the
+corresponding returns or steps.
+
 ## 10. Updates
 
 **Start here.** State the objective as a numerator, denominator, sign and
@@ -710,10 +753,11 @@ access-controlled replay sample with enough provenance to reproduce failures.
 
 ## 15. Evaluation
 
-**Start here.** Compare the exact parent and candidate on paired, independently
-held-out tasks with equal inference conditions. Recompute a small report from
-raw attempts without the production aggregator. Separate verifier pass rate,
-actual task success, resource use and reliability. See
+**Start here.** Use paired, independently held-out tasks with equal inference
+conditions. Compare to the starting model for the effect of training and to the
+deployed model for replacement decisions. Recompute a small report from raw
+attempts without the production aggregator. Separate verifier pass rate, actual
+task success, resource use and reliability. See
 [evaluation practice](https://arxiv.org/abs/2412.03700) and
 [RLVR pass-curve analysis](https://arxiv.org/abs/2504.13837).
 
@@ -730,7 +774,7 @@ actual task success, resource use and reliability. See
 | Unpaired or pseudoreplicated uncertainty | Pair by task and condition, cluster related variants by source and resample independent clusters preserving paired outcomes. Recompute the entire statistic including weights for each resample. Distinguish uncertainty across tasks, sampling seeds and independent training runs. |
 | Selection bias                           | Record sweep size, interim looks, restarts, failed seeds and checkpoint choice. Use separate selection and confirmation, multiple-run replication and suitable corrections for repeated claims. A single-run task interval cannot quantify training variance.                        |
 | Confusing significance with usefulness   | Report absolute paired changes, intervals, wins/losses/ties, practical thresholds and possible regression sizes. Small panels or zero observed failures may leave large risks unresolved.                                                                                            |
-| Ignoring regressions                     | Check rare strata, long context, instruction following, calibration, appropriate refusal, tool side effects, robustness, latency, diversity and previously mastered skills. Define hard gates and floors independently of the average.                                               |
+| Ignoring regressions                     | Check important rare tasks, instruction following, appropriate refusal, side effects, latency and previously mastered skills against the project's requirements. Surface losses even when the average passes. Distinguish advisory concerns from binding gates.                      |
 | Faulty promotion logic                   | Exercise equality, sign for lower-is-better metrics, percent versus percentage points, NaN, missing cells, minimum counts, absent baseline and conflicting gates. Require evidence for every required criterion. Preserve the decision inputs.                                       |
 
 ### Choose the metric that answers the question
@@ -879,11 +923,31 @@ historical run was clean.
 
 ## 18. Worked rollout audit
 
-Suppose a pilot with binary rewards passes its minimum fraction of mixed groups,
-but the full run shows little improvement. Start by establishing whether the
-training stage actually ran. Compare the requested settings to the resolved
-worker payload, collection records, optimizer steps and saved child checkpoint.
-A pilot may exercise only sampling and scoring.
+Suppose users need a support agent to **correct a delivery address**. A frozen
+sampling pilot meets the project's requirement for groups containing both a
+success and a failure. Does that justify a longer training run?
+
+| Pilot task         | All correct | Mixed | All wrong |
+| ------------------ | ----------: | ----: | --------: |
+| Look up an address |          32 |    32 |         0 |
+| Correct an address |           0 |     0 |        64 |
+
+The aggregate is 32/128, enough for this example's 25% rule. Every mixed group
+comes from lookup. With centered binary rewards the update receives no direct
+contrast on corrections. First check that a valid correction changes the
+simulated state and earns credit. If so, inspect the failed attempts for a
+shared obstacle, such as an omitted tool in the prompt. Changing the optimizer
+cannot restore a missing tool. If the tools work but the model rarely succeeds,
+a simpler correction task might yield a useful contrast. Test that explanation
+before scaling. A pilot cannot tell us whether a trained checkpoint already
+improved.
+
+Suppose training did run. On 100 matched held-out requests the candidate gains
+12 lookups and loses four corrections, with everything else unchanged. The
+eight-point aggregate win hides a loss on the behavior that motivated training.
+Report the actual gate result separately. If the product goal was lookup alone
+and correction performance stayed intact, the same pilot distribution could be
+appropriate. Interpret the evidence against the goal.
 
 ### Reconcile the job
 
@@ -899,12 +963,10 @@ the corresponding quantities for the active recipe.
 | 8 pilot batches and minimum mixed fraction .25            | 128 pilot groups. At least 32 mixed groups for the aggregate gate, with complete untruncated collection |
 | `kl_coeff = 0`                                            | No reference penalty. The old-to-current diagnostic can still trigger a guard.                          |
 
-A mixed group contains both successes and failures. If all 32 mixed groups come
-from one domain and the other 96 are constant, the aggregate gate passes. The
-other domains have no within-group reward contrast. Break the counts down by
-task, reward status, difficulty and termination reason. Compare pilot and
-training prompts, sampling settings, exclusions, verifier and retry policy.
 Check the unrounded fraction against the gate, including its equality rule.
+Compare pilot and training prompts, sampler, exclusions, verifier, retry policy
+and actual budget. Trace the resolved worker payload through collection,
+optimizer steps and the saved checkpoint before attributing a result to RL.
 
 ### Follow a trajectory
 
