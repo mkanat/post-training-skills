@@ -16,22 +16,20 @@ npx skills add mkanat/post-training-skills
 
 ### [`sft-review`](skills/sft-review/SKILL.md) · Supervised fine-tuning
 
-Check what the model actually learns from each demonstration. For example, does
-the training code accidentally ignore the end of every answer because padding
-and end-of-turn tokens share an ID?
+Run `$sft-review` to check for common mistakes. The agent traces one
+demonstration to its labels, an optimizer update to the weights and a held-out
+request to the reported verdict. For example, does masking padding also erase
+the end of every answer because both share a token ID?
 
-Run `$sft-review` in your project. The agent
-[finds and checks local data](skills/sft-review/references/automatic-review.md),
-adapts to your loader and
-[reviews a reproducible sample](skills/sft-review/references/corpus-audit.md)
-including examples that passed the automated checks. No data preparation is
-required when the agent can read the inputs.
+For a specific symptom the agent starts with the smallest relevant check. For a
+[replacement model](skills/sft-review/references/comparisons.md), it separates
+evidence about data quality from evidence about model behavior.
 
-For a proposed build the agent
-[checks the recipe before the full build](skills/sft-review/references/prebuild.md).
-It examines raw test suites without executing them, reviews a blind sample of
-proposed training examples and checks whether independent runs select the same
-records when verification receipts are available.
+Ask for a [full corpus audit](skills/sft-review/references/automatic-review.md)
+when you need systematic discovery, reproducible sampling and independent target
+verification. For a proposed corpus, the
+[pre-build review](skills/sft-review/references/prebuild.md) covers raw sources,
+candidate selection and verification before a full build.
 
 [Read the SFT failure guide](skills/sft-review/references/sft-failure-report.md)
 

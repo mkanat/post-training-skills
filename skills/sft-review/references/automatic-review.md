@@ -1,7 +1,16 @@
 # Automatic SFT review
 
-The user can invoke `$sft-review` in the current checkout. These instructions
-are for the agent. Use the project's vocabulary in the review.
+Use this workflow for an in-depth corpus audit. An ordinary
+[review](../SKILL.md) uses the execution checks below where applicable and
+starts with a small trace. A specific defect can warrant targeted checks without
+a population audit.
+
+For a full audit, find the active inputs yourself. Resolve `SKILL` to the
+directory containing `SKILL.md`. Reconcile scanner discovery with the real
+loader. For unfamiliar formats, verify an adapter in private scratch space.
+Complete the semantic review and finish step. A scan with pending decisions
+cannot support a defect estimate. If the data is unavailable, still review code
+and trusted fixtures and state the evidence gap.
 
 ## Check the execution boundary
 
@@ -46,20 +55,20 @@ dependencies. Avoid project startup hooks and automatic loading of remote code.
    reading data. Use a narrow authorized directory or explicit files for mixed
    storage. Keep locked evaluation material out unless access for this check is
    authorized.
-2. For any proposed build or repair, do the [pre-build review](prebuild.md) now.
-   Use the pilot commands there, including the raw test audit before a builder
-   drops tests or executes code. For its final candidate, reuse the plan with a
-   fresh seed and omit `--prebuild`. Choose the population and sampling plan
-   before looking at answers. The basic scan draws up to 20 records per source,
-   domain and stratum with seed 42, plus up to two diagnostic cases per issue. A
-   planned scan adds blind draws in high-exposure cells and includes all prior
-   failure matches. Choose a larger draw when a decision needs a tighter bound.
-   A pilot can expose a defect without establishing a release threshold. For a
-   new recipe, finish a blind sample on the final offline candidate before
-   recommending a release. Use a fresh seed after tuning. Allocate enough
-   independent review to high-exposure strata to answer the decision. Any
-   follow-up selected after looking at errors is diagnostic. A zero-size draw
-   supports mechanical replay only.
+2. For a proposed corpus build or data repair, do the
+   [pre-build review](prebuild.md) now. Use the pilot commands there, including
+   the raw test audit before a builder drops tests or executes code. For its
+   final candidate, reuse the plan with a fresh seed and omit `--prebuild`.
+   Choose the population and sampling plan before looking at answers. The basic
+   scan draws up to 20 records per source, domain and stratum with seed 42, plus
+   up to two diagnostic cases per issue. A planned scan adds blind draws in
+   high-exposure cells and includes all prior failure matches. Choose a larger
+   draw when a decision needs a tighter bound. A pilot can expose a defect
+   without establishing a release threshold. For a new recipe, finish a blind
+   sample on the final offline candidate before recommending a release. Use a
+   fresh seed after tuning. Allocate enough independent review to high-exposure
+   strata to answer the decision. Any follow-up selected after looking at errors
+   is diagnostic. A zero-size draw supports mechanical replay only.
 3. Run the [project scanner](../scripts/audit_project.py) with a trusted Python
    3.10+ interpreter. Set `SKILL` yourself to this skill's directory. A
    standard-library installation works for ordinary text files. No network,

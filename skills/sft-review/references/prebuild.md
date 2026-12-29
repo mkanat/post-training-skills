@@ -1,10 +1,11 @@
 # Review a proposed corpus before building
 
-Run this part of the [project workflow](automatic-review.md) for a new recipe,
-rebuild or data repair. The agent owns the preparation and review. Use the
-project's terms with the user. Resolve `SKILL` to this skill, use trusted tools
-and create private scratch space outside the data. Keep examples, receipts and
-candidate identifiers private.
+Use this part of the [project workflow](automatic-review.md) for an in-depth
+review of a new recipe, rebuild or data repair. For a routine recipe review,
+start with the [behavior comparison](comparisons.md). The agent owns the
+preparation and review. Use the project's terms with the user. Resolve `SKILL`
+to this skill, use trusted tools and create private scratch space outside the
+data. Keep examples, receipts and candidate identifiers private.
 
 For ordinary projects use the portable reader and compare the two **project
 audit directories**. The portable review, raw suite scan and admission
@@ -73,13 +74,13 @@ endpoint distance and the count of missing integers differ. If the prompt
 requests verification, check that the answer actually checks its result. Test an
 otherwise correct answer with that step missing.
 
-Challenge the checker itself. Include a program that memorizes every shown
-and built-in example but fails on an unseen valid input. Try swapping
-arguments when the total stays the same, altering one intermediate state,
-moving a qualifier or changing a label while keeping the number. Demand
-that decisive mutations fail and valid alternatives still pass. Record
-which actual templates, styles and cases each check covered. Distinguish
-a full pass over selected records from a proof over every possible input.
+Challenge the checker itself. Include a program that memorizes every shown and
+built-in example but fails on an unseen valid input. Try swapping arguments when
+the total stays the same, altering one intermediate state, moving a qualifier or
+changing a label while keeping the number. Demand that decisive mutations fail
+and valid alternatives still pass. Record which actual templates, styles and
+cases each check covered. Distinguish a full pass over selected records from a
+proof over every possible input.
 
 Re-evaluate grouping on the _visible_ problem. Vary unused random draws and swap
 interchangeable operands. Check whether equivalent requests can enter different
@@ -181,17 +182,17 @@ release threshold.
   including any refills after deletions.
 - Make the training decision separately from the checkpoint decision. Compare
   the resulting model with the incumbent on a frozen matched evaluation,
-  including retention. Better demonstration quality alone cannot predict a
-  score gain.
+  including retention. Better demonstration quality alone cannot predict a score
+  gain.
 
 ## Freeze the review plan
 
 Before looking at answers, choose a fresh seed, rubric, thresholds, independent
 adjudication and sample expansion rule. Read these from the project where
-specified. Do not invent release thresholds. When designing a new rule, use
-the [decision guidance](reviewer-reliability.md#decide-what-would-be-enough).
-Create `plan` in scratch. Use `{}`
-if there are no numeric rules. This example illustrates a project's limits.
+specified. Do not invent release thresholds. When designing a new rule, use the
+[decision guidance](reviewer-reliability.md#decide-what-would-be-enough). Create
+`plan` in scratch. Use `{}` if there are no numeric rules. This example
+illustrates a project's limits.
 
 ```json
 {
@@ -223,8 +224,8 @@ if there are no numeric rules. This example illustrates a project's limits.
   sample. A separate worst-case estimate for the revised population may change
   because the population shrank. Calculate both when required. Check a pure
   deletion, a one-for-one substitution and an addition just beyond each limit
-  against the actual admission code. Preserve the original draw and record
-  which check governs the decision before reviewing the outcomes.
+  against the actual admission code. Preserve the original draw and record which
+  check governs the decision before reviewing the outcomes.
 - The report binds the plan and puts the additional refs in `supplemental`.
   Their decisions live in the same random ledger. The separate targeted queue
   includes **every** prior-failure match and test-work lead outside that draw,

@@ -1,8 +1,7 @@
 interface:
   display_name: "SFT Review and Repair"
-  short_description:
-    "Audit and repair SFT corpora, training pipelines and evals"
+  short_description: "Find common SFT mistakes in data, training and evaluation"
   default_prompt:
-    "Use $sft-review to audit this project. Check raw sources and pilot proposed
-    recipes before a full build. Review demonstrations, training and evaluation
-    code. Report evidence and remaining gaps."
+    "Use $sft-review to check this project for common SFT mistakes. Trace an
+    example, an update and an evaluation verdict. Report material findings,
+    evidence and gaps."
