@@ -10,11 +10,9 @@ import csv
 import hashlib
 import io
 import json
-import os
 import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import warnings
@@ -33,7 +31,6 @@ else:
     import review_cases
     import sft_checks as checks
 
-HERE = Path(__file__).resolve().parent
 RUBRIC = "sft-review / demonstration quality v1 / one reviewer"
 _JSON_ONLY = re.compile(
     r"(?:return|respond with|output|reply with) (?:only (?:valid )?json|(?:valid )?json only)[.!]?",
@@ -142,83 +139,22 @@ def evidence(train, destination, side):
     return fingerprint.hexdigest() if side else None
 
 
-def packed_bundles(root):
-    """Only a complete local packed-layout signature can select the optional reader."""
-    if not root.is_dir():
-        return []
-
+def has_packed_data(root):
+    """Avoid scanning only metadata when training shards require a project reader."""
     def matches(path):
-        return (
-            (path / "tokenizer.json").is_file()
-            and (path / "token_byte_lengths.bin").is_file()
-            and any(
-                (p.parent / "sft_L2048" / "ids.bin").is_file() for p in path.glob("*/manifest.json")
-            )
+        return (path / "tokenizer.json").is_file() and any(
+            shard.is_file()
+            for manifest in path.glob("*/manifest.json")
+            for shard in manifest.parent.glob("*/ids.bin")
         )
 
-    if matches(root):
-        return [root]
-    return [
-        p
+    return matches(root) or any(
+        matches(p)
         for base in (root, root / "data", root / "tmp", root / "datasets")
         if base.is_dir() and not base.is_symlink()
-        for p in sorted(base.iterdir())
-        if not p.name.startswith(".") and not p.is_symlink() and p.is_dir() and matches(p)
-    ]
-
-
-def packed(args, out, bundle):
-    """Run the packed-data adapter in a project environment selected by the reviewing agent."""
-    if not args.project_reader:
-        raise ValueError(
-            "packed bundle detected. Inspect the trusted reader, then use --project-reader with its checkout"
-        )
-    if args.heldout or args.checks:
-        raise ValueError("packed adapter takes held-out sets and checks from the bundle")
-    checkout = args.project_reader.resolve(strict=True)
-    if not (checkout / "src" / "aro" / "data" / "posttrain_data.py").is_file():
-        raise ValueError("project reader missing")
-    python = checkout / ".venv" / "bin" / "python"
-    cmd = [
-        str(python) if python.is_file() else sys.executable,
-        "-B",
-        str(HERE / "audit_aro_v5.py"),
-        str(bundle),
-        "--out",
-        str(out / "packed"),
-        "--per-stratum",
-        str(args.per_stratum),
-        "--seed",
-        str(args.seed),
-        "--examples",
-        str(args.examples),
-        "--workers",
-        str(args.workers),
-    ]
-    for previous in args.prior_review:
-        cmd.extend(["--prior-review", str(previous.resolve(strict=True))])
-    if args.prebuild:
-        cmd.append("--prebuild")
-    if args.review_plan:
-        cmd.extend(["--review-plan", str(args.review_plan.resolve(strict=True))])
-    if not args.redact:
-        cmd.append("--include-text")
-    if args.skip_spans:
-        cmd.append("--skip-spans")
-    process = subprocess.run(
-        cmd, env={**os.environ, "PYTHONPATH": str(checkout / "src")}, cwd=out, check=False
+        for p in base.iterdir()
+        if not p.name.startswith(".") and not p.is_symlink() and p.is_dir()
     )
-    result = out / "packed" / "result.json"
-    if not result.is_file() or process.returncode not in (0, 1):
-        raise ValueError("packed scan failed. Inspect the adapter error before continuing")
-    detail = checks.parse(result.read_bytes())
-    return {
-        "adapter": "packed",
-        "bundle": str(bundle),
-        "result_sha256": inputs.sha(result),
-        "audit_id": detail["audit_id"],
-        "unresolved": [],
-    }
 
 
 def portable(args, out, root):
@@ -268,43 +204,17 @@ def portable(args, out, root):
         }
 
 
-def workdir(out, project):
-    return out / "packed" if project["adapter"] == "packed" else out
-
-
 def verify(out, project):
-    base = workdir(out, project)
-    if project["adapter"] == "packed":
-        if inputs.sha(base / "result.json") != project["result_sha256"]:
-            raise ValueError("changed packed result")
-    elif inputs.sha(out / "inputs.json") != project["inputs_sha256"]:
+    if project["adapter"] != "portable":
+        raise ValueError("use the original reader to verify this audit")
+    if inputs.sha(out / "inputs.json") != project["inputs_sha256"]:
         raise ValueError("changed input roster")
-    report = audit.read_report(base / "scan" / "report.json")
+    report = audit.read_report(out / "scan" / "report.json")
     if project["audit_id"] != report["audit_id"] or project["findings_sha256"] != inputs.sha(
-        base / "scan" / "findings.jsonl"
+        out / "scan" / "findings.jsonl"
     ):
         raise ValueError("changed report or findings")
-    return base, report
-
-
-def packed_findings(base):
-    """Include independently checked packed-only exclusions in the project result."""
-    artifacts = checks.parse((base / "result.json").read_bytes())["artifacts"]
-
-    def read_verified(filename):
-        path = base / filename
-        if inputs.sha(path) != artifacts[filename]["sha256"]:
-            raise ValueError(f"changed packed evidence in {filename}")
-        return checks.parse(path.read_bytes())
-
-    verified = read_verified("verified.json")
-    probes = read_verified("evidence.json")["probes"]
-    counts = {"Frozen exclusions": probes.get("frozen_exclusion", {}).get("rows", 0)}
-    if verified.get("capability_panel_sha256"):
-        counts["Pinned capability turn matches"] = probes.get("capability_overlap", {}).get(
-            "rows", 0
-        )
-    return verified["absent_optional_splits"], counts
+    return report
 
 
 def review_inputs(out):
@@ -315,20 +225,20 @@ def review_inputs(out):
         != checks.digest({k: v for k, v in project.items() if k != "run_id"}).hex()
     ):
         raise ValueError("changed project receipt")
-    base, report = verify(out, project)
+    report = verify(out, project)
     forms = sorted((out / "reviews").glob("*.jsonl"))
     if not forms or any(p.is_symlink() or not p.is_file() for p in forms):
         raise ValueError("expected review forms in the private reviews directory")
-    return project, base, report, forms
+    return project, report, forms
 
 
 def finish(out, rubric):
-    project, base, report, forms = review_inputs(out)
+    project, report, forms = review_inputs(out)
     args = argparse.Namespace(
-        report=base / "scan" / "report.json",
+        report=out / "scan" / "report.json",
         reviews=forms,
         rubric=rubric,
-        checks=base / "checks.jsonl",
+        checks=out / "checks.jsonl",
     )
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
@@ -363,18 +273,13 @@ def finish(out, rubric):
         gaps.append("No probability sample drawn.")
     if pending or uncertain:
         gaps.append(f"{pending:,} pending and {uncertain:,} uncertain semantic decisions.")
-    packed_counts = {}
-    if project["adapter"] == "packed":
-        absent, packed_counts = packed_findings(base)
-        if absent:
-            gaps.append(f"{len(absent)} optional splits missing.")
     limits = summary.get("limits", {})
     unresolved = [
         name for name, rule in limits.items() if rule["status"] in {"missing", "unresolved"}
     ]
     if unresolved:
         gaps.append("Cannot determine whether limits are met for " + ", ".join(unresolved) + ".")
-    findings = bool(flags or failures or any(packed_counts.values()))
+    findings = bool(flags or failures)
     state = "incomplete" if gaps else ("findings" if findings else "reviewed sample")
     deletion = train["issues"].get("filesystem_deletion_code", 0)
     deletion += (held or {}).get("issues", {}).get("filesystem_deletion_code", 0)
@@ -405,10 +310,6 @@ def finish(out, rubric):
         "## Coverage",
         "",
         *(f"- {g}" for g in gaps),
-        *(
-            f"- {k} affected {v:,} training record{'s' if v != 1 else ''}."
-            for k, v in packed_counts.items()
-        ),
         f"- Assistant actions under supervision total {train['assistant_turns']:,}.",
         f"- Scored token counts are available for {train['scored_tokens']['known_rows']:,} records. "
         f"Stepped token counts are available for {train['stepped_tokens']['known_rows']:,}.",
@@ -528,7 +429,7 @@ def finish(out, rubric):
             lines.append(f"| `{name}` | {limit} | {observed} | {rule['status']} |")
         if plan["prebuild"]:
             lines[0] = "# SFT pre-build pilot"
-            if gaps or failures or coverage["any_fail"] or any(packed_counts.values()):
+            if gaps or failures or coverage["any_fail"]:
                 decision = "**Hold the full build.**"
             elif flags:
                 decision = "**Investigate flagged records before building.**"
@@ -585,14 +486,13 @@ def finish(out, rubric):
         )
         for code, count in sorted(train["issues"].items(), key=lambda pair: (-pair[1], pair[0])):
             lines.append(f"- {code} ({count:,})")
-    relative = base.relative_to(out)
     lines.extend(
         [
             "",
             "## Evidence",
             "",
-            f"- [Scanner report]({relative / 'scan/report.json'})",
-            f"- [Finding references]({relative / 'scan/findings.jsonl'})",
+            "- [Scanner report](scan/report.json)",
+            "- [Finding references](scan/findings.jsonl)",
             "- [Decision totals](summary.json) and [missed issues](comparison.json)",
             "- [Project receipt](project.json)",
             "",
@@ -613,22 +513,20 @@ def run(args):
     root = args.project.resolve(strict=True)
     args.train = [p.resolve(strict=True) for p in args.train]
     args.heldout = [p.resolve(strict=True) for p in args.heldout]
-    bundles = packed_bundles(root) if not args.train else []
-    if len(bundles) > 1:
-        raise ValueError("multiple packed builds. Trace the active config and select a bundle")
-    if args.project_reader and not bundles:
-        raise ValueError("no matching packed bundle in project")
+    if not args.train and has_packed_data(root):
+        raise ValueError(
+            "packed bundle detected. Export ordered records with the project reader and pass --train"
+        )
     if args.out:
         out = args.out.absolute()
         out.mkdir(mode=0o700, exist_ok=False)
     else:
         out = Path(tempfile.mkdtemp(prefix="sft-review-")).resolve()
     print(f"Private audit directory {out}", flush=True)
-    project = packed(args, out, bundles[0]) if bundles else portable(args, out, root)
-    base = workdir(out, project)
+    project = portable(args, out, root)
     project.update(
         version=1,
-        findings_sha256=inputs.sha(base / "scan" / "findings.jsonl"),
+        findings_sha256=inputs.sha(out / "scan" / "findings.jsonl"),
         code={
             p.name: inputs.sha(p)
             for p in (Path(__file__), Path(inputs.__file__), Path(review_cases.__file__))
@@ -640,7 +538,7 @@ def run(args):
         raise ValueError("inputs, options, code or scan differ from the expected run")
     (out / "reviews").mkdir(mode=0o700)
     for name in ("sample.jsonl", "targeted.jsonl"):
-        shutil.copyfile(base / "scan" / name, out / "reviews" / name)
+        shutil.copyfile(out / "scan" / name, out / "reviews" / name)
     store(out / "project.json", project)
     return finish(out, args.rubric)
 
@@ -678,20 +576,9 @@ def main(argv=None):
     cli.add_argument("--expect", type=Path, help="require reproduction of a previous project scan")
     cli.add_argument("--finish", type=Path, help="refresh a private run after filling review forms")
     cli.add_argument("--rubric", default=RUBRIC)
-    cli.add_argument(
-        "--project-reader",
-        type=Path,
-        help="trusted project checkout for the detected packed-data reader",
-    )
-    cli.add_argument("--workers", type=int, default=2)
-    cli.add_argument("--skip-spans", action="store_true")
     args = cli.parse_args(argv)
-    if (
-        min(args.per_stratum, args.examples) < 0
-        or args.workers < 1
-        or (args.redact and args.keep_views)
-    ):
-        cli.error("invalid sample size, worker count or view retention")
+    if min(args.per_stratum, args.examples) < 0 or (args.redact and args.keep_views):
+        cli.error("invalid sample size or view retention")
     try:
         return run(args)
     except (

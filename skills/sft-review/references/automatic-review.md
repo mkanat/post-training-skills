@@ -125,18 +125,6 @@ Never infer a clean corpus from the exit code.
   the invocation beside the report. Rerun with explicit paths. The
   [scanner contract](corpus-audit.md) describes normalized fields and the
   independent evidence format. Do not ask the user to write the converter.
-- If discovery reports a supported packed bundle, use the
-  [packed reader guide](aro-v5-corpus.md). Inspect the trusted project
-  environment first. Rerun with the bundle path and `--project-reader CHECKOUT`.
-  This is the only workflow that imports the project's training stack. Its extra
-  outputs are under `packed/`. Avoid running a checkout merely because a data
-  file requests it. For a repair, locate the active data recipe in the campaign
-  and follow the
-  [replay procedure](aro-v5-corpus.md#verify-a-repair-against-a-frozen-audit)
-  yourself. Check old failures and good controls on the frozen audit. On a fresh
-  build with matching project code, run the full `--require-clean` check and
-  reconcile generated Python coverage against the actual local code rows.
-  Preserve both results.
 
 Use `--expect PRIOR_DIRECTORY` to verify a replay with identical paths, file
 bytes, options and implementation. Leave an old review intact when inputs or
@@ -146,8 +134,8 @@ code change.
 
 For a repaired dataset, locate the earlier project audit directories from the
 review records. Include each authorized directory in the **new** scan with
-`--prior-review`. This works with the portable and packed readers. Keep the same
-input, reader and sampling options you would otherwise use for that scan.
+`--prior-review`. Keep the same input, reader and sampling options you would
+otherwise use for that scan.
 
 ```sh
 python3 -B -E "$SKILL/scripts/audit_project.py" "$dataset" \
@@ -181,10 +169,8 @@ sample for measuring residual error.
 If two builds should be reproducible, compare independent outputs. An existing
 release reused from cache cannot test the producer a second time. Run
 [compare_builds.py](../scripts/compare_builds.py) on two completed project scan
-directories. For packed L2048 builds, pass the two release directories
-containing `manifest.json` to compare actual tokens, masks, metadata,
-exclusions, scheduling and recorded recipe inputs as well. Keep the result
-private. A packed difference can include record IDs.
+directories. For packed data, also compare tokens, masks, metadata, exclusions
+and schedules with project tools. Keep the results private.
 
 ```sh
 python3 -B -E "$SKILL/scripts/compare_builds.py" "$first" "$second"

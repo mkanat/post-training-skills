@@ -9,9 +9,9 @@ data. Keep examples, receipts and candidate identifiers private.
 
 For ordinary projects use the portable reader and compare the two **project
 audit directories**. The portable review, raw suite scan and admission
-comparison work without the optional packed reader or the project's training
-framework. For custom binary data, export the reader's actual ordered examples
-and check its token and mask artifacts separately.
+comparison work without the project's training framework. For custom binary
+data, export the reader's actual ordered examples and check its token and mask
+artifacts separately.
 
 ## Reconstruct what would be trained
 

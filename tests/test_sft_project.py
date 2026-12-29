@@ -18,7 +18,6 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/sft-review/scripts/audit_project.py"
 sys.path.insert(0, str(SCRIPT.parent))
 from compare_builds import compare  # noqa: E402
-from sft_checks import digest  # noqa: E402
 
 
 def line(row):
@@ -39,7 +38,7 @@ class ProjectAuditTest(unittest.TestCase):
         self.data.mkdir(parents=True)
 
     def standalone_scripts(self):
-        """Exercise the portable command line with no optional reader package."""
+        """Exercise the scripts in isolation."""
         path = self.tmp / "standalone"
         path.mkdir()
         for script in SCRIPT.parent.glob("*.py"):
@@ -575,7 +574,8 @@ class ProjectAuditTest(unittest.TestCase):
         ledger.write_bytes(b"".join(map(line, earlier)))
         previous = next(item for item in earlier if "messages" in item["row"])
         witness = f"{previous['audit_id']}/{previous['ref']}"
-        self.packed_fixture(old)
+        (old / "packed").mkdir()
+        (old / "scan").rename(old / "packed/scan")
         redacted = self.tmp / "redacted"
         self.invoke("--out", redacted, "--redact")
         path = redacted / "reviews/sample.jsonl"
@@ -622,8 +622,6 @@ class ProjectAuditTest(unittest.TestCase):
                 else:
                     item.update(verdict="fail", category="math", evidence="False exact equality.")
             form.write_bytes(b"".join(map(line, decisions)))
-            if draw:
-                self.packed_fixture(out)
             self.invoke("--finish", out)
             result = load(out / "comparison.json")[key]
             self.assertEqual(result["prior_pass_conflicts"], {"1:2": [witness]})
@@ -885,153 +883,14 @@ class ProjectAuditTest(unittest.TestCase):
         self.invoke("--out", out, site=True)
         self.assertEqual(load(out / "scan/report.json")["train"]["rows"], 1)
 
-    @unittest.skipUnless(os.getenv("SFT_V5_BUNDLE"), "requires a trusted ARO environment")
-    def test_replay_binds_working_ledgers_and_reports_missing_decisions(self):
-        from check_aro_repairs import replay
-
-        out = self.tmp / "audit"
-        rows = [
-            {
-                "source": "arithmetic",
-                "messages": [
-                    {"role": "user", "content": f"Add {n} and 1."},
-                    {"role": "assistant", "content": f"{n} + 1 = 8"},
-                ],
-                "scored_tokens": 5,
-            }
-            for n in (2, 3)
-        ]
-        (self.data / "train.jsonl").write_bytes(b"".join(map(line, rows)))
-        self.invoke("--out", out, "--per-stratum", "1", "--keep-views")
-        base = self.packed_fixture(out)
-        initial = replay(base, [], "full")
-        self.assertEqual(initial["review_coverage"]["pending"], 2)
-        self.assertEqual(initial["review_coverage"]["replayed"], 0)
-        sample = out / "reviews/sample.jsonl"
-        failed = dict(load(sample), verdict="fail", category="arithmetic", evidence="Wrong sum.")
-        sample.write_bytes(line(failed))
-        partial = replay(base, [], "full")
-        self.assertEqual(partial["review_coverage"]["pending"], 1)
-        self.assertEqual(partial["unresolved_failures"], [failed["ref"]])
-        targeted = out / "reviews/targeted.jsonl"
-        other = dict(load(targeted), verdict="fail", category="arithmetic", evidence="Wrong sum.")
-        targeted.write_bytes(line(other))
-        complete = replay(base, [], "full")
-        self.assertEqual(complete["review_coverage"]["pending"], 0)
-        self.assertCountEqual(complete["unresolved_failures"], [failed["ref"], other["ref"]])
-        targeted.write_bytes(line(dict(other, audit_id="unrelated")))
-        with self.assertRaisesRegex(ValueError, "foreign audit"):
-            replay(base, [], "full")
-        self.assertEqual(replay(base, [sample], "full")["unresolved_failures"], [failed["ref"]])
-
-    @unittest.skipUnless(os.getenv("SFT_V5_BUNDLE"), "requires a trusted ARO environment")
-    def test_clean_replay_requires_a_completed_random_review(self):
-        from aro.train import posttrain_config
-
-        config = (
-            Path(posttrain_config.__file__).resolve().parents[3] / "configs/posttrain/data.json"
-        )
-        cfg = posttrain_config.load_data_config(config)
-        record = {
-            "source": "smoltalk2_everyday",
-            "messages": [
-                {"role": "user", "content": "How do I mark a page in a book?"},
-                {"role": "assistant", "content": "Place a paper bookmark between the pages."},
-            ],
-            "scored_tokens": 8,
-        }
-        (self.data / "train.jsonl").write_bytes(line(record))
-
-        def check(n, verdict, status):
-            out = self.tmp / f"review-{n}-{verdict}"
-            self.invoke("--out", out, "--per-stratum", str(n), "--keep-views")
-            base = self.packed_fixture(out, data_sha=cfg.canonical_sha256())
-            if verdict:
-                path = out / "reviews/sample.jsonl"
-                decision = dict(load(path), verdict=verdict, evidence="Checked the whole reply.")
-                if verdict == "uncertain":
-                    decision.update(category="ambiguous", evidence="Unclear which type of book.")
-                path.write_bytes(line(decision))
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    SCRIPT.with_name("check_aro_repairs.py"),
-                    base,
-                    "--require-clean",
-                    "--data-config",
-                    config,
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(result.returncode, status, result.stderr + result.stdout)
-            self.assertEqual(
-                json.loads(result.stdout)["review_coverage"]["replayed"], int(bool(verdict))
-            )
-
-        check(0, None, 1)
-        check(1, None, 1)
-        check(1, "uncertain", 1)
-        check(1, "pass", 0)
-
-    def packed_fixture(self, out, *, data_sha=None):
-        """Wrap a trusted single-shard scan in the packed reader's report layout."""
-        base = out / "packed"
-        base.mkdir()
-        for name in ("scan", "checks.jsonl", "views"):
-            (out / name).rename(base / name)
-        train = base / "views/train.jsonl"
-        (base / "views/1.jsonl").rename(train)
-        artifacts = {
-            "views/train.jsonl": {"sha256": hashlib.sha256(train.read_bytes()).hexdigest()}
-        }
-        for name, value in (
-            (
-                "verified.json",
-                {
-                    "absent_optional_splits": [],
-                    "capability_panel_sha256": {} if data_sha else {"a": "1"},
-                    "data_config_sha256": data_sha,
-                },
-            ),
-            ("evidence.json", {"probes": {"capability_overlap": {"rows": 1}}}),
-        ):
-            data = line(value)
-            (base / name).write_bytes(data)
-            artifacts[name] = {"sha256": hashlib.sha256(data).hexdigest()}
-        project = load(out / "project.json")
-        result = line({"audit_id": project["audit_id"], "artifacts": artifacts})
-        (base / "result.json").write_bytes(result)
-        del project["run_id"]
-        project.update(adapter="packed", result_sha256=hashlib.sha256(result).hexdigest())
-        project["run_id"] = digest(project).hex()
-        (out / "project.json").write_bytes(line(project))
-        return base
-
-    def test_packed_exclusions_reach_the_final_report(self):
-        (self.data / "train.jsonl").write_bytes(line({"prompt": "Test", "completion": "It works."}))
-        (self.data / "dev.jsonl").write_bytes(line({"prompt": "Other"}))
-        out = self.tmp / "audit"
-        self.invoke("--out", out, "--keep-views")
-        sample = out / "reviews/sample.jsonl"
-        sample.write_bytes(line(dict(load(sample), verdict="pass", evidence="Valid test answer.")))
-        self.invoke("--finish", out, status=0)
-        base = self.packed_fixture(out)
-        self.invoke("--finish", out, status=1)
-        self.assertRegex((out / "REPORT.md").read_text(), r"(?im)capability.*\b1\b")
-        (base / "evidence.json").write_bytes(b"{}")
-        self.assertIn("changed packed evidence", self.invoke("--finish", out, status=2))
-
     def test_packed_discovery_does_not_import_or_run_local_code(self):
         bundle = self.project / "tmp" / "sample"
         build = bundle / "release"
-        (build / "sft_L2048").mkdir(parents=True)
+        (build / "shard").mkdir(parents=True)
         for p in (
             bundle / "tokenizer.json",
-            bundle / "token_byte_lengths.bin",
             build / "manifest.json",
-            build / "sft_L2048/ids.bin",
+            build / "shard/ids.bin",
         ):
             p.write_bytes(b"")
         self.assertIn("packed bundle detected", self.invoke(status=2))

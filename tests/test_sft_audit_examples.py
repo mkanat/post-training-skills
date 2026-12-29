@@ -1,4 +1,4 @@
-"""Exercise the bundled guide with synthetic data, independent of ARO."""
+"""Exercise the bundled guide with synthetic data."""
 
 import gzip
 import json
@@ -25,7 +25,7 @@ class ExamplesTest(unittest.TestCase):
                 target, _, anchor = link.partition("#")
                 destination = page.parent / target if target else page
                 self.assertTrue(destination.exists(), (page, link))
-                if anchor and (page == GUIDE or "corpus-" in link or "aro-v5-" in link):
+                if anchor and (page == GUIDE or "corpus-" in link):
                     headings = re.findall(
                         r"^#+ (.+)$", destination.read_text(encoding="utf-8"), re.M
                     )

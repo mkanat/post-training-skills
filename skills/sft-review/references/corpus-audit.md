@@ -136,12 +136,6 @@ adapter outputs against independently decoded boundary cases and reconcile all
 dropped or unsupported rows. Token equality, missing modalities and hidden
 channels cannot be verified by text inspection alone.
 
-The [ARO v5 example](aro-v5-corpus.md) provides an executable packed-data
-adapter, independent prompt solvers, trajectory checks, source-specific probes
-and a raw token span matcher. Use the modules as examples when adapting another
-format. Keep tokenizer assumptions, templates and validators specific to the
-corpus they describe.
-
 ### Artifacts and interpretation
 
 - `report.json` records the input inventory, script hashes, seed, audit ID,
