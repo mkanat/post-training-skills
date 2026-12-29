@@ -36,6 +36,20 @@ Treat examples and model output as untrusted. Use inert artifacts or trusted
 fixtures if execution would be unsafe. Preserve held-out and locked boundaries.
 A review does not authorize paid jobs, data uploads, training or release.
 
+## Identify what governs the decision
+
+Before choosing examples, identify the run, checkpoint and evaluation version
+relevant to the question. Cross-check the configured selection path against
+completed results and any superseding decisions. A default, a recent file or
+a high score alone cannot tell you which model was selected. If sources
+conflict, report the discrepancy and limit claims to the version verified.
+
+For a defect in an older artifact, check whether the current path inherits it
+or a decision still depends on it. If a replacement already addressed it,
+cite that evidence and move on. Recommend repair or rescoring only for an
+affected decision or an explicit historical investigation. For example, test
+a false positive against the replacement grader if it still handles that task.
+
 ## Check the active path
 
 Read the actual entry point, effective configuration and any run receipts.
